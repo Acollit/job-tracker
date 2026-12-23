@@ -209,7 +209,6 @@ final class VacancyPreview
             $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
             $effectiveUrl = (string) curl_getinfo($handle, CURLINFO_EFFECTIVE_URL);
             $error = curl_error($handle);
-            curl_close($handle);
 
             if ($tooLarge) {
                 throw new RuntimeException('vacancy page is too large');

@@ -66,7 +66,7 @@ SPA для тех, кто ищет работу: все отклики, стат
 
 - **Фронтенд:** Vite 6, React 19, TypeScript (strict), Tailwind CSS 4, React Router 7 (data router),
   Redux Toolkit + RTK Query, React Hook Form + Zod, TanStack Table, Recharts, `@dnd-kit`, `lucide-react`.
-- **Бэкенд:** PHP 8.2+ (проверено на 8.5 в разработке и 8.2 на хостинге), PDO SQLite, без фреймворка и
+- **Бэкенд:** PHP 8.2+ (проверено на 8.2 и 8.5), PDO SQLite, без фреймворка и
   Composer-зависимостей; собственная маршрутизация `api/index.php?r=...`.
 - **Тесты:** Vitest + React Testing Library + MSW + `user-event`, PHP CLI-тесты API, Playwright (Chromium).
 - **Инфраструктура:** GitHub Actions (lint → typecheck → unit → API → e2e → build → rsync-деплой),
