@@ -20,6 +20,7 @@ export default function LoginPage() {
   const [demoLogin, { isLoading: demoLoading }] = useDemoLoginMutation()
   const [formError, setFormError] = useState<string | null>(null)
 
+  // Если на /login перенаправил guard защищённой страницы, после входа возвращаем туда же.
   const state = location.state as { from?: unknown } | null
   const from = typeof state?.from === 'string' && state.from.startsWith('/') ? state.from : '/'
 
@@ -50,7 +51,7 @@ export default function LoginPage() {
     try {
       await demoLogin({ reset: true }).unwrap()
       notify('info', 'Вы вошли в демо-аккаунт: данные синтетические, их можно сбросить в настройках')
-      navigate('/', { replace: true })
+      navigate(from, { replace: true })
     } catch (error) {
       setFormError(normalizeApiError(error).message)
     }

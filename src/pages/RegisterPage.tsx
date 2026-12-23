@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { UserPlus } from 'lucide-react'
@@ -14,7 +14,11 @@ import { FormAlert } from '../components/ui/FormAlert'
 
 export default function RegisterPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const notify = useToast().notify
+  // Если на /register перенаправил guard защищённой страницы, после регистрации возвращаем туда же.
+  const state = location.state as { from?: unknown } | null
+  const from = typeof state?.from === 'string' && state.from.startsWith('/') ? state.from : '/'
   const [registerUser, { isLoading }] = useRegisterMutation()
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -33,7 +37,7 @@ export default function RegisterPage() {
     try {
       await registerUser({ name: values.name.trim(), email: values.email.trim(), password: values.password }).unwrap()
       notify('success', 'Аккаунт создан. Добро пожаловать!')
-      navigate('/', { replace: true })
+      navigate(from, { replace: true })
     } catch (error) {
       const applied = applyServerFieldErrors(error, setError, ['name', 'email', 'password'])
       if (!applied) setFormError(normalizeApiError(error).message)
