@@ -230,9 +230,9 @@ export default function SettingsPage() {
           </p>
 
           <div className="mt-4 space-y-3 text-sm">
-            <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-3">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2.5 rounded-xl bg-slate-50 p-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
               <FileJson className="mt-0.5 size-5 shrink-0 text-indigo-600" aria-hidden="true" />
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0">
                 <p className="font-medium text-slate-900">JSON</p>
                 <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
                   Полный набор полей и история статусов. Подходит для резервной копии и импорта обратно.
@@ -241,7 +241,11 @@ export default function SettingsPage() {
               <a
                 href={exportUrl('json')}
                 download="otkliki.json"
-                className={buttonClasses({ variant: 'secondary', size: 'sm', className: 'shrink-0' })}
+                className={buttonClasses({
+                  variant: 'secondary',
+                  size: 'sm',
+                  className: 'col-start-2 row-start-2 justify-self-start sm:col-start-3 sm:row-start-1 sm:justify-self-end',
+                })}
               >
                 <Download className="size-4" aria-hidden="true" />
                 Скачать{' '}
@@ -249,9 +253,9 @@ export default function SettingsPage() {
               </a>
             </div>
 
-            <div className="flex items-start gap-3 rounded-xl bg-slate-50 p-3">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2.5 rounded-xl bg-slate-50 p-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
               <Download className="mt-0.5 size-5 shrink-0 text-emerald-600" aria-hidden="true" />
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0">
                 <p className="font-medium text-slate-900">CSV</p>
                 <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
                   Таблица для Excel и Google Таблиц: текущие поля отклика, разделитель — точка с запятой, кодировка
@@ -261,7 +265,11 @@ export default function SettingsPage() {
               <a
                 href={exportUrl('csv')}
                 download="otkliki.csv"
-                className={buttonClasses({ variant: 'secondary', size: 'sm', className: 'shrink-0' })}
+                className={buttonClasses({
+                  variant: 'secondary',
+                  size: 'sm',
+                  className: 'col-start-2 row-start-2 justify-self-start sm:col-start-3 sm:row-start-1 sm:justify-self-end',
+                })}
               >
                 <Download className="size-4" aria-hidden="true" />
                 Скачать{' '}
