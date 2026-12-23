@@ -6,13 +6,29 @@ test.use({ viewport: { width: 360, height: 780 } })
 
 async function expectNoHorizontalOverflow(page: Page, label: string) {
   await page.waitForTimeout(250)
-  const metrics = await page.evaluate(() => ({
-    viewport: window.innerWidth,
-    document: document.documentElement.scrollWidth,
-  }))
-  expect(metrics.document, `горизонтальная прокрутка на «${label}»: ${metrics.document}px > ${metrics.viewport}px`).toBeLessThanOrEqual(
-    metrics.viewport,
-  )
+  const metrics = await page.evaluate(() => {
+    const viewport = window.innerWidth
+    const document = document.documentElement.scrollWidth
+    // При переполнении перечисляем элементы, выходящие за вьюпорт, — так причина видна в отчёте CI.
+    const offenders: string[] = []
+    if (document > viewport) {
+      for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+        const rect = el.getBoundingClientRect()
+        if (rect.width === 0 || rect.height === 0) continue
+        if (rect.right > viewport + 0.5 || rect.left < -0.5) {
+          const text = (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 24)
+          offenders.push(
+            `${el.tagName.toLowerCase()}[${Math.round(rect.left)}..${Math.round(rect.right)}] «${text}»`,
+          )
+        }
+      }
+    }
+    return { viewport, document, offenders: offenders.slice(0, 10) }
+  })
+  expect(
+    metrics.document,
+    `горизонтальная прокрутка на «${label}»: ${metrics.document}px > ${metrics.viewport}px; ${metrics.offenders.join(' | ')}`,
+  ).toBeLessThanOrEqual(metrics.viewport)
 }
 
 test.describe('Мобильная вёрстка от 360px', () => {
