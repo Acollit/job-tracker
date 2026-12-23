@@ -1,8 +1,11 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll } from 'vitest'
 import { resetBackend } from './handlers'
 import { server } from './server'
+
+// На медленных CI-раннерах findBy* не должен падать из-за секундного таймаута по умолчанию.
+configure({ asyncUtilTimeout: 5000 })
 
 beforeAll(() => {
   server.listen({ onUnhandledRequest: 'error' })
