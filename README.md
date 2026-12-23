@@ -3,6 +3,7 @@
 SPA для тех, кто ищет работу: все отклики, статусы, напоминания, воронка и конверсия в одном месте.
 Демо: **[otkliki.acollit.ru](https://otkliki.acollit.ru/)** — кнопка «Войти в демо-аккаунт» открывает
 общий синтетический набор данных (18 откликов, его можно посмотреть и сбросить без регистрации).
+Репозиторий: **[github.com/Acollit/job-tracker](https://github.com/Acollit/job-tracker)**.
 
 ![Дашборд](docs/screenshots/dashboard.png)
 
