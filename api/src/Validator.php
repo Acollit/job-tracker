@@ -88,6 +88,34 @@ final class Validator
 
     /**
      * @param array<string, mixed> $input
+     */
+    public static function vacancyPreviewUrl(array $input): string
+    {
+        $fields = [];
+        $url = $input['url'] ?? null;
+        if (!is_string($url) || trim($url) === '') {
+            $fields['url'] = 'Вставьте ссылку на вакансию';
+            $url = '';
+        } else {
+            $url = trim($url);
+            $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+            $host = (string) parse_url($url, PHP_URL_HOST);
+            if (strlen($url) > 500) {
+                $fields['url'] = 'Не более 500 символов';
+            } elseif (!filter_var($url, FILTER_VALIDATE_URL) || !in_array($scheme, ['http', 'https'], true) || $host === '') {
+                $fields['url'] = 'Укажите корректную ссылку (http:// или https://)';
+            }
+        }
+
+        if ($fields !== []) {
+            throw new ApiException(422, 'VALIDATION_ERROR', 'Проверьте правильность заполнения полей', $fields);
+        }
+
+        return $url;
+    }
+
+    /**
+     * @param array<string, mixed> $input
      * @param array<string, mixed> $existing
      * @return array<string, mixed>
      */

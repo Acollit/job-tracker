@@ -627,6 +627,176 @@ test('импорт JSON: успех, ошибки и round-trip', static functio
     T::error($client->request('POST', 'import', [], ['applications' => $tooMany]), 422, 'VALIDATION_ERROR', 'Лимит импорта', ['applications']);
 });
 
+// ---------------------------------------------------------------------------
+// Автозаполнение по ссылке (vacancy/preview)
+// ---------------------------------------------------------------------------
+
+/**
+ * @param callable(string): array<string, mixed> $fetcher
+ */
+function previewClient(callable $fetcher): TestClient
+{
+    static $counter = 100;
+    $counter++;
+    $path = sys_get_temp_dir() . '/otkliki-test-' . getmypid() . '-pv' . $counter . '-' . bin2hex(random_bytes(4)) . '.sqlite';
+    $GLOBALS['__dbs'][] = $path;
+    $client = new TestClient(new App($path, [
+        'secureCookies' => false,
+        'ip' => '10.2.0.' . $counter,
+        'vacancyFetcher' => $fetcher,
+    ]));
+    $registered = $client->register('preview' . $counter . '@example.com');
+    T::status($registered, 201, 'Регистрация для теста автозаполнения');
+
+    return $client;
+}
+
+test('автозаполнение по ссылке: только для авторизованных и с корректной ссылкой', static function (): void {
+    $calls = 0;
+    $fetcher = static function (string $url) use (&$calls): array {
+        $calls++;
+
+        return ['status' => 200, 'body' => '', 'effectiveUrl' => $url];
+    };
+
+    $guestPath = sys_get_temp_dir() . '/otkliki-test-' . getmypid() . '-guest-' . bin2hex(random_bytes(4)) . '.sqlite';
+    $GLOBALS['__dbs'][] = $guestPath;
+    $guest = new TestClient(new App($guestPath, [
+        'secureCookies' => false,
+        'ip' => '10.2.1.1',
+        'vacancyFetcher' => $fetcher,
+    ]));
+    T::error($guest->request('POST', 'vacancy/preview', [], ['url' => 'https://hh.ru/vacancy/1']), 401, 'UNAUTHORIZED', 'Без входа автозаполнение недоступно');
+
+    $client = previewClient($fetcher);
+    T::error($client->request('POST', 'vacancy/preview', [], []), 422, 'VALIDATION_ERROR', 'Пустая ссылка', ['url']);
+    T::error($client->request('POST', 'vacancy/preview', [], ['url' => '   ']), 422, 'VALIDATION_ERROR', 'Ссылка из пробелов', ['url']);
+    T::error($client->request('POST', 'vacancy/preview', [], ['url' => 'hh.ru/vacancy/1']), 422, 'VALIDATION_ERROR', 'Ссылка без протокола', ['url']);
+    T::error($client->request('POST', 'vacancy/preview', [], ['url' => 'ftp://hh.ru/vacancy/1']), 422, 'VALIDATION_ERROR', 'Неподдерживаемый протокол', ['url']);
+    T::error($client->request('POST', 'vacancy/preview', [], ['url' => 'https://hh.ru/' . str_repeat('a', 500)]), 422, 'VALIDATION_ERROR', 'Слишком длинная ссылка', ['url']);
+    $unsupported = $client->request('POST', 'vacancy/preview', [], ['url' => 'https://example.com/vacancy/1']);
+    T::error($unsupported, 422, 'VACANCY_UNSUPPORTED', 'Неизвестная площадка');
+    $unknownPath = $client->request('POST', 'vacancy/preview', [], ['url' => 'https://hh.ru/employer/123']);
+    T::error($unknownPath, 422, 'VACANCY_UNSUPPORTED', 'Ссылка hh.ru не на вакансию');
+    T::same($calls, 0, 'Для невалидных и неподдерживаемых ссылок сеть не вызывается');
+
+    $wrongMethod = $client->request('GET', 'vacancy/preview');
+    T::error($wrongMethod, 405, 'METHOD_NOT_ALLOWED', 'GET не поддерживается');
+    T::same($wrongMethod->headers['Allow'] ?? null, 'POST', 'Allow для vacancy/preview');
+});
+
+test('автозаполнение по ссылке: hh.ru разбирает JobPosting, зарплату и стек', static function (): void {
+    $requestedUrl = '';
+    $fetcher = static function (string $url) use (&$requestedUrl): array {
+        $requestedUrl = $url;
+
+        return [
+            'status' => 200,
+            'body' => (string) file_get_contents(__DIR__ . '/fixtures/hh-jobposting.html'),
+            'effectiveUrl' => 'https://hh.ru/vacancy/140591018?query=frontend',
+        ];
+    };
+    $client = previewClient($fetcher);
+    $response = $client->request('POST', 'vacancy/preview', [], ['url' => 'https://m.hh.ru/vacancy/140591018?query=frontend']);
+    T::status($response, 200, 'Автозаполнение hh.ru');
+    T::same($requestedUrl, 'https://hh.ru/vacancy/140591018', 'Запрос уходит на канонический адрес, собранный из id');
+    $preview = $response->body['preview'] ?? [];
+    T::same($preview['url'] ?? null, 'https://m.hh.ru/vacancy/140591018?query=frontend', 'Возвращается исходная ссылка');
+    T::same($preview['source'] ?? null, 'hh.ru', 'Источник hh.ru');
+    T::same($preview['company'] ?? null, 'ООО «Вектор»', 'Компания из hiringOrganization');
+    T::same($preview['position'] ?? null, 'Frontend-разработчик (React)', 'Должность из title');
+    T::same($preview['salaryMin'] ?? null, 180000, 'Зарплата от');
+    T::same($preview['salaryMax'] ?? null, 250000, 'Зарплата до');
+    T::same($preview['currency'] ?? null, 'RUB', 'Валюта');
+    T::same($preview['location'] ?? null, 'Москва', 'Локация');
+    T::same($preview['stack'] ?? null, ['React', 'TypeScript', 'Redux Toolkit'], 'Стек из навыков hh.ru без дублей');
+    T::true(str_contains((string) ($response->headers['Cache-Control'] ?? ''), 'no-store'), 'Ответ не кэшируется');
+});
+
+test('автозаполнение по ссылке: Хабр Карьера, удалёнка и отсутствие зарплаты', static function (): void {
+    $requestedUrl = '';
+    $fetcher = static function (string $url) use (&$requestedUrl): array {
+        $requestedUrl = $url;
+
+        return [
+            'status' => 200,
+            'body' => (string) file_get_contents(__DIR__ . '/fixtures/habr-jobposting.html'),
+            'effectiveUrl' => $url,
+        ];
+    };
+    $client = previewClient($fetcher);
+    $response = $client->request('POST', 'vacancy/preview', [], ['url' => 'https://career.habr.com/vacancies/1000170563?type=all']);
+    T::status($response, 200, 'Автозаполнение Хабр Карьеры');
+    T::same($requestedUrl, 'https://career.habr.com/vacancies/1000170563', 'Канонический адрес Хабр Карьеры');
+    $preview = $response->body['preview'] ?? [];
+    T::same($preview['source'] ?? null, 'Хабр Карьера', 'Источник Хабр Карьера');
+    T::same($preview['company'] ?? null, 'Студия «Пиксель»', 'Компания');
+    T::same($preview['position'] ?? null, 'Ведущий фронтенд-разработчик', 'Должность');
+    T::same($preview['salaryMin'] ?? null, null, 'Зарплата от отсутствует');
+    T::same($preview['salaryMax'] ?? null, null, 'Зарплата до отсутствует');
+    T::same($preview['currency'] ?? null, 'RUB', 'Валюта по умолчанию');
+    T::same($preview['location'] ?? null, 'Санкт-Петербург, можно удалённо', 'Локация с пометкой удалёнки');
+    T::same($preview['stack'] ?? null, ['Vue.js', 'Nuxt.js', 'Node.js'], 'Стек из строки «Навыки»');
+});
+
+test('автозаполнение по ссылке: ошибки сети, редиректа и разметки', static function (): void {
+    $mode = 'not-found';
+    $fetcher = static function (string $url) use (&$mode): array {
+        if ($mode === 'exception') {
+            throw new RuntimeException('network is down');
+        }
+        if ($mode === 'redirect') {
+            return ['status' => 200, 'body' => 'ok', 'effectiveUrl' => 'https://evil.example/vacancy'];
+        }
+        if ($mode === 'no-markup') {
+            return ['status' => 200, 'body' => '<html><body>Вакансия закрыта</body></html>', 'effectiveUrl' => $url];
+        }
+        if ($mode === 'no-posting') {
+            return [
+                'status' => 200,
+                'body' => '<script type="application/ld+json">{"@type":"WebSite","name":"hh.ru"}</script>',
+                'effectiveUrl' => $url,
+            ];
+        }
+        if ($mode === 'ok') {
+            return ['status' => 200, 'body' => (string) file_get_contents(__DIR__ . '/fixtures/hh-jobposting.html'), 'effectiveUrl' => $url];
+        }
+
+        return ['status' => 404, 'body' => 'Not Found', 'effectiveUrl' => $url];
+    };
+    $client = previewClient($fetcher);
+    $url = ['url' => 'https://hh.ru/vacancy/140591018'];
+
+    T::error($client->request('POST', 'vacancy/preview', [], $url), 502, 'VACANCY_UNREACHABLE', 'Страница не найдена (404)');
+    $mode = 'exception';
+    T::error($client->request('POST', 'vacancy/preview', [], $url), 502, 'VACANCY_UNREACHABLE', 'Сетевая ошибка');
+    $mode = 'redirect';
+    T::error($client->request('POST', 'vacancy/preview', [], $url), 502, 'VACANCY_UNREACHABLE', 'Редирект на чужой домен');
+    $mode = 'no-markup';
+    T::error($client->request('POST', 'vacancy/preview', [], $url), 422, 'VACANCY_NOT_PARSED', 'Нет микроразметки');
+    $mode = 'no-posting';
+    T::error($client->request('POST', 'vacancy/preview', [], $url), 422, 'VACANCY_NOT_PARSED', 'Нет JobPosting');
+    $mode = 'ok';
+    T::status($client->request('POST', 'vacancy/preview', [], $url), 200, 'После ошибок сервис снова отвечает');
+});
+
+test('автозаполнение по ссылке: ограничение частоты запросов', static function (): void {
+    $fetcher = static function (string $url): array {
+        return ['status' => 200, 'body' => (string) file_get_contents(__DIR__ . '/fixtures/hh-jobposting.html'), 'effectiveUrl' => $url];
+    };
+    $client = previewClient($fetcher);
+    for ($index = 0; $index < 30; $index++) {
+        $response = $client->request('POST', 'vacancy/preview', [], ['url' => 'https://hh.ru/vacancy/140591018']);
+        if ($response->status !== 200) {
+            T::fail('Запрос №' . ($index + 1) . ' должен проходить до лимита');
+            break;
+        }
+    }
+    T::ok();
+    $limited = $client->request('POST', 'vacancy/preview', [], ['url' => 'https://hh.ru/vacancy/140591018']);
+    T::error($limited, 429, 'RATE_LIMITED', '31-й запрос за 10 минут упирается в лимит');
+});
+
 test('неизвестные маршруты и методы', static function (): void {
     $client = client();
     $client->register();

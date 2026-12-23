@@ -10,6 +10,7 @@ import type {
   PaginatedApplications,
   Status,
   User,
+  VacancyPreview,
 } from '../types'
 import type { RootState } from '../app/store'
 
@@ -215,6 +216,11 @@ export const api = createApi({
       ],
     }),
 
+    previewVacancy: builder.mutation<VacancyPreview, { url: string }>({
+      query: (body) => ({ url: apiUrl('vacancy/preview'), method: 'POST', body }),
+      transformResponse: (response: { preview: VacancyPreview }) => response.preview,
+    }),
+
     getDashboard: builder.query<Dashboard, void>({
       query: () => apiUrl('dashboard'),
       providesTags: ['Dashboard'],
@@ -250,6 +256,7 @@ export const {
   useUpdateApplicationMutation,
   useDeleteApplicationMutation,
   useChangeStatusMutation,
+  usePreviewVacancyMutation,
   useGetDashboardQuery,
   useImportApplicationsMutation,
   useResetDemoMutation,

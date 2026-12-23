@@ -1,6 +1,7 @@
 import type { HistoryEvent, Status } from '../types'
 import { z } from 'zod'
 import { CURRENCIES, STATUSES } from '../types'
+import { isHttpUrl } from './vacancyUrl'
 
 export function splitStack(value: string): string[] {
   const seen = new Set<string>()
@@ -53,15 +54,7 @@ export const applicationFormSchema = z
       .string()
       .trim()
       .max(500, 'Не более 500 символов')
-      .refine((value) => {
-        if (value === '') return true
-        try {
-          const url = new URL(value)
-          return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.includes('.')
-        } catch {
-          return false
-        }
-      }, 'Укажите корректную ссылку (http:// или https://)'),
+      .refine((value) => value === '' || isHttpUrl(value), 'Укажите корректную ссылку (http:// или https://)'),
     salaryMin: salaryField,
     salaryMax: salaryField,
     currency: z.enum(CURRENCIES),

@@ -11,6 +11,7 @@ import type {
 } from '../types'
 import { STATUSES } from '../types'
 import { ACTIVE_STATUSES, APPLIED_PLUS_STATUSES, canTransition, STATUS_META } from '../lib/statuses'
+import { inferVacancySource } from '../lib/vacancyUrl'
 
 /**
  * In-memory фейковый backend для компонентных тестов: повторяет контракт PHP API
@@ -452,6 +453,58 @@ export const handlers = [
 
     const unauthorized = requireAuth()
     if (unauthorized) return unauthorized
+
+    if (route === 'vacancy/preview') {
+      const url = typeof body.url === 'string' ? body.url.trim() : ''
+      if (url === '') {
+        return fail(422, 'VALIDATION_ERROR', 'Проверьте правильность заполнения полей', {
+          url: 'Вставьте ссылку на вакансию',
+        })
+      }
+      const source = inferVacancySource(url)
+      if (source === '') {
+        return fail(
+          422,
+          'VACANCY_UNSUPPORTED',
+          'Автозаполнение пока работает только для вакансий hh.ru и Хабр Карьеры. Ссылка сохранена — заполните поля вручную.',
+        )
+      }
+      if (url.includes('/vacancy/500')) {
+        return fail(
+          502,
+          'VACANCY_UNREACHABLE',
+          'Не удалось открыть страницу вакансии: возможно, она удалена или сайт временно недоступен. Ссылка сохранена — заполните поля вручную.',
+        )
+      }
+      if (source === 'hh.ru') {
+        return ok({
+          preview: {
+            url,
+            source,
+            company: 'ООО «Фейковая компания»',
+            position: 'Frontend-разработчик (React)',
+            salaryMin: 200000,
+            salaryMax: 280000,
+            currency: 'RUB',
+            stack: ['React', 'TypeScript', 'Redux Toolkit'],
+            location: 'Москва, можно удалённо',
+          },
+        })
+      }
+      return ok({
+        preview: {
+          url,
+          source,
+          company: 'Студия «Фейк»',
+          position: 'Ведущий фронтенд-разработчик',
+          salaryMin: null,
+          salaryMax: null,
+          currency: 'RUB',
+          stack: ['Vue.js', 'Nuxt.js', 'Node.js'],
+          location: 'Санкт-Петербург, можно удалённо',
+        },
+      })
+    }
 
     if (route === 'applications') {
       const fields = validatePayload(body)

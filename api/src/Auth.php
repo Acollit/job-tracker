@@ -236,6 +236,15 @@ final class Auth
         ];
     }
 
+    /**
+     * Публичная обёртка над ограничителем частоты для действий вне Auth (например, автозаполнения).
+     */
+    public function throttle(string $action, string $key, int $max, int $windowSeconds): void
+    {
+        $this->enforceRateLimit($action, $key, $max, $windowSeconds);
+        $this->recordAttempt($action, $key);
+    }
+
     private function enforceRateLimit(string $action, string $key, int $max, int $windowSeconds): void
     {
         $cutoff = gmdate('c', time() - $windowSeconds);

@@ -8,10 +8,11 @@ final class App
     private Auth $auth;
     private ApplicationRepository $applications;
     private Dashboard $dashboard;
+    private VacancyPreview $vacancyPreview;
     private string $ip;
 
     /**
-     * @param array{secureCookies?: bool, ip?: string} $options
+     * @param array{secureCookies?: bool, ip?: string, vacancyFetcher?: (callable(string): array<string, mixed>)|null} $options
      */
     public function __construct(string $dbPath, array $options = [])
     {
@@ -20,6 +21,7 @@ final class App
         $this->auth = new Auth($this->pdo, $secureCookies);
         $this->applications = new ApplicationRepository($this->pdo);
         $this->dashboard = new Dashboard($this->pdo, $this->applications);
+        $this->vacancyPreview = new VacancyPreview($options['vacancyFetcher'] ?? null);
         $this->ip = (string) ($options['ip'] ?? ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
     }
 
@@ -163,6 +165,15 @@ final class App
             $imported = $this->applications->import((int) $user['id'], $body);
 
             return Response::json(201, ['imported' => $imported]);
+        }
+
+        if ($route === 'vacancy/preview') {
+            $this->allow($method, ['POST']);
+            $user = $this->requireUser($cookies);
+            $url = Validator::vacancyPreviewUrl($body);
+            $this->auth->throttle('vacancy_preview', (string) $user['id'], 30, 600);
+
+            return Response::json(200, ['preview' => $this->vacancyPreview->preview($url)]);
         }
 
         if ($route === 'applications') {

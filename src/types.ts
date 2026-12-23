@@ -177,6 +177,18 @@ export interface Dashboard {
   recent: Application[]
 }
 
+export interface VacancyPreview {
+  url: string
+  source: string
+  company: string
+  position: string
+  salaryMin: number | null
+  salaryMax: number | null
+  currency: string
+  stack: string[]
+  location: string
+}
+
 export interface ApiErrorBody {
   error: {
     code: string

@@ -8,6 +8,7 @@ import {
   applicationToFormValues,
   emptyApplicationFormValues,
   formValuesToPayload,
+  type ApplicationFormField,
   type ApplicationFormValues,
 } from '../../lib/schemas'
 import { APPLIED_PLUS_STATUSES, STATUS_META } from '../../lib/statuses'
@@ -19,6 +20,7 @@ import { applyServerFieldErrors } from '../../lib/formErrors'
 import { Button } from '../ui/Button'
 import { Field, Input, Select, Textarea } from '../ui/FormControls'
 import { FormAlert } from '../ui/FormAlert'
+import { QuickAddByUrl } from './QuickAddByUrl'
 
 interface ApplicationFormProps {
   mode: 'create' | 'edit'
@@ -76,6 +78,7 @@ export function ApplicationForm({
     watch,
     reset,
     setError,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<ApplicationFormValues>({
     resolver: zodResolver(applicationFormSchema),
@@ -109,8 +112,18 @@ export function ApplicationForm({
 
   const busy = isSubmitting || creating || updating
 
+  const applyQuickAdd = (values: Partial<ApplicationFormValues>) => {
+    for (const field of Object.keys(values) as ApplicationFormField[]) {
+      const value = values[field]
+      if (typeof value === 'string') {
+        setValue(field, value, { shouldDirty: true, shouldValidate: true })
+      }
+    }
+  }
+
   return (
     <form onSubmit={onSubmit} noValidate className="space-y-4">
+      {mode === 'create' && <QuickAddByUrl onFill={applyQuickAdd} disabled={busy} />}
       <FormSection title="Вакансия" description="Где и на какую роль откликаетесь.">
         <Field id="company" label="Компания" required error={errors.company?.message} className="sm:col-span-1">
           <Input
