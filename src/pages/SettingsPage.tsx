@@ -152,7 +152,8 @@ export default function SettingsPage() {
         </p>
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-2">
+      {/* grid-cols-1 = minmax(0, 1fr): колонка может сжиматься ниже min-content длинных строк (email, кнопки). */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         {/* Профиль */}
         <section
           aria-labelledby="profile-title"
@@ -161,7 +162,7 @@ export default function SettingsPage() {
           <h2 id="profile-title" className="text-base font-semibold text-slate-900">
             Профиль
           </h2>
-          <div className="mt-4 flex items-center gap-3.5">
+          <div className="mt-4 flex min-w-0 items-center gap-3.5">
             <span
               className="flex size-12 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-sm font-semibold text-indigo-700"
               aria-hidden="true"
