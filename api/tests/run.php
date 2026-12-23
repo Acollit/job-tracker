@@ -1,0 +1,672 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/bootstrap.php';
+
+final class T
+{
+    public static int $passed = 0;
+    public static int $failed = 0;
+    /** @var list<string> */
+    public static array $failures = [];
+
+    public static function ok(): void
+    {
+        self::$passed++;
+    }
+
+    public static function same(mixed $actual, mixed $expected, string $message): void
+    {
+        if ($actual === $expected) {
+            self::ok();
+
+            return;
+        }
+        self::fail($message . ' — ожидалось ' . self::dump($expected) . ', получено ' . self::dump($actual));
+    }
+
+    public static function true(bool $condition, string $message): void
+    {
+        if ($condition) {
+            self::ok();
+
+            return;
+        }
+        self::fail($message);
+    }
+
+    public static function status(Response $response, int $expected, string $message): void
+    {
+        if ($response->status === $expected) {
+            self::ok();
+
+            return;
+        }
+        self::fail($message . ' — ожидался HTTP ' . $expected . ', получен ' . $response->status . ' (' . self::dump($response->body) . ')');
+    }
+
+    public static function error(Response $response, int $status, string $code, string $message, array $fieldKeys = []): void
+    {
+        self::status($response, $status, $message);
+        $error = is_array($response->body) ? ($response->body['error'] ?? null) : null;
+        self::same(is_array($error) ? ($error['code'] ?? null) : null, $code, $message . ': код ошибки');
+        if ($fieldKeys !== []) {
+            $actualKeys = is_array($error) && isset($error['fields']) && is_array($error['fields']) ? array_keys($error['fields']) : [];
+            sort($actualKeys);
+            sort($fieldKeys);
+            self::same($actualKeys, $fieldKeys, $message . ': поля ошибки');
+        }
+    }
+
+    public static function fail(string $message): void
+    {
+        self::$failed++;
+        self::$failures[] = $message;
+    }
+
+    private static function dump(mixed $value): string
+    {
+        $text = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($text === false) {
+            return gettype($value);
+        }
+
+        return mb_strlen($text) > 600 ? mb_substr($text, 0, 600) . '…' : $text;
+    }
+}
+
+final class TestClient
+{
+    public ?string $token = null;
+
+    public function __construct(public App $app)
+    {
+    }
+
+    /**
+     * @param array<string, mixed> $query
+     * @param array<string, mixed> $body
+     */
+    public function request(string $method, string $route, array $query = [], array $body = []): Response
+    {
+        $cookies = $this->token !== null ? [Auth::COOKIE => $this->token] : [];
+        $response = $this->app->handle($method, $route, $query, $body, $cookies);
+
+        $setCookie = $response->headers['Set-Cookie'] ?? null;
+        if (is_string($setCookie) && preg_match('/^otkliki_session=([^;]*)/', $setCookie, $matches) === 1) {
+            $value = urldecode($matches[1]);
+            $this->token = $value !== '' ? $value : null;
+        }
+
+        return $response;
+    }
+
+    public function register(string $email = 'user@example.com', string $password = 'password123', string $name = 'Тест'): Response
+    {
+        return $this->request('POST', 'auth/register', [], ['email' => $email, 'password' => $password, 'name' => $name]);
+    }
+
+    /**
+     * @param array<string, mixed> $overrides
+     * @return array<string, mixed>
+     */
+    public function createApplication(array $overrides = []): array
+    {
+        $payload = array_merge([
+            'company' => 'Тестовая Компания',
+            'position' => 'Frontend-разработчик',
+            'source' => 'hh.ru',
+            'stack' => ['React', 'TypeScript'],
+        ], $overrides);
+        $response = $this->request('POST', 'applications', [], $payload);
+        T::status($response, 201, 'Создание отклика');
+
+        return is_array($response->body) ? $response->body['application'] : [];
+    }
+}
+
+$GLOBALS['__dbs'] = [];
+$GLOBALS['__tests'] = [];
+
+function test(string $name, callable $callback): void
+{
+    $GLOBALS['__tests'][$name] = $callback;
+}
+
+function client(): TestClient
+{
+    static $counter = 0;
+    $counter++;
+    $path = sys_get_temp_dir() . '/otkliki-test-' . getmypid() . '-' . $counter . '-' . bin2hex(random_bytes(4)) . '.sqlite';
+    $GLOBALS['__dbs'][] = $path;
+
+    return new TestClient(new App($path, ['secureCookies' => false, 'ip' => '10.1.0.' . $counter]));
+}
+
+function demoClient(): TestClient
+{
+    $client = client();
+    $response = $client->request('POST', 'auth/demo', [], []);
+    T::status($response, 200, 'Вход в демо');
+
+    return $client;
+}
+
+// ---------------------------------------------------------------------------
+// Аутентификация
+// ---------------------------------------------------------------------------
+
+test('регистрация: валидация полей', static function (): void {
+    $client = client();
+    $response = $client->request('POST', 'auth/register', [], ['email' => 'не-email', 'password' => '123', 'name' => str_repeat('а', 81)]);
+    T::error($response, 422, 'VALIDATION_ERROR', 'Ошибки регистрации', ['email', 'password', 'name']);
+    T::same($client->token, null, 'Cookie не должна выдаваться при ошибке');
+});
+
+test('регистрация: успех, сессия и защита от дубля', static function (): void {
+    $client = client();
+    $response = $client->register('  User@Example.COM ', 'password123', '  Иван   Петров ');
+    T::status($response, 201, 'Регистрация');
+    T::same($response->body['user']['email'], 'user@example.com', 'Email нормализуется');
+    T::same($response->body['user']['name'], 'Иван Петров', 'Имя очищается от лишних пробелов');
+    T::same($response->body['user']['isDemo'], false, 'Новый пользователь не демо');
+    T::true(str_contains((string) $response->headers['Set-Cookie'], 'HttpOnly'), 'Cookie HttpOnly');
+    T::true(str_contains((string) $response->headers['Set-Cookie'], 'SameSite=Lax'), 'Cookie SameSite=Lax');
+    T::true(!str_contains((string) $response->headers['Set-Cookie'], 'Secure'), 'Без HTTPS флаг Secure не ставится');
+    T::true($client->token !== null, 'Токен сессии сохранён');
+
+    $me = $client->request('GET', 'auth/me');
+    T::status($me, 200, 'auth/me после регистрации');
+    T::same($me->body['user']['email'], 'user@example.com', 'auth/me возвращает пользователя');
+
+    $duplicate = $client->request('POST', 'auth/register', [], ['email' => 'user@example.com', 'password' => 'password123', 'name' => 'Дубль']);
+    T::error($duplicate, 409, 'EMAIL_TAKEN', 'Повторная регистрация', ['email']);
+
+    $reserved = client()->register(Validator::DEMO_EMAIL);
+    T::error($reserved, 422, 'VALIDATION_ERROR', 'Демо-email зарезервирован', ['email']);
+});
+
+test('вход, выход и неверный пароль', static function (): void {
+    $owner = client();
+    $owner->register('login@example.com', 'password123');
+    $owner->request('POST', 'auth/logout');
+    T::same($owner->token, null, 'После выхода cookie очищена');
+
+    $client = new TestClient($owner->app);
+    $wrong = $client->request('POST', 'auth/login', [], ['email' => 'login@example.com', 'password' => 'wrong-password']);
+    T::error($wrong, 401, 'INVALID_CREDENTIALS', 'Неверный пароль');
+    T::same($client->token, null, 'При неверном пароле сессия не создаётся');
+
+    $ok = $client->request('POST', 'auth/login', [], ['email' => 'LOGIN@example.com', 'password' => 'password123']);
+    T::status($ok, 200, 'Вход');
+    T::status($client->request('GET', 'auth/me'), 200, 'auth/me после входа');
+
+    $client->request('POST', 'auth/logout');
+    T::status($client->request('GET', 'auth/me'), 401, 'После выхода сессия недействительна');
+});
+
+test('защищённые маршруты требуют вход', static function (): void {
+    $client = client();
+    foreach ([['GET', 'auth/me'], ['GET', 'applications'], ['POST', 'applications'], ['GET', 'applications/1'], ['GET', 'dashboard'], ['GET', 'export'], ['POST', 'import'], ['POST', 'demo/reset']] as [$method, $route]) {
+        $response = $client->request($method, $route);
+        T::error($response, 401, 'UNAUTHORIZED', "Без сессии: {$method} {$route}");
+    }
+});
+
+test('ограничение попыток входа', static function (): void {
+    $owner = client();
+    $owner->register('limit@example.com', 'password123');
+
+    $client = new TestClient($owner->app);
+    for ($i = 0; $i < 8; $i++) {
+        $response = $client->request('POST', 'auth/login', [], ['email' => 'limit@example.com', 'password' => 'bad-password']);
+        T::status($response, 401, 'Неудачная попытка ' . ($i + 1));
+    }
+    $blocked = $client->request('POST', 'auth/login', [], ['email' => 'limit@example.com', 'password' => 'password123']);
+    T::error($blocked, 429, 'RATE_LIMITED', 'После 8 неудач вход временно заблокирован');
+});
+
+// ---------------------------------------------------------------------------
+// CRUD откликов
+// ---------------------------------------------------------------------------
+
+test('создание отклика: валидация', static function (): void {
+    $client = client();
+    $client->register();
+
+    $response = $client->request('POST', 'applications', [], [
+        'company' => '',
+        'position' => '   ',
+        'vacancyUrl' => 'javascript:alert(1)',
+        'salaryMin' => 200000,
+        'salaryMax' => 100000,
+        'currency' => 'XYZ',
+        'appliedAt' => '2026-02-30',
+        'stack' => array_map(static fn (int $i): string => 'Технология ' . $i, range(1, 31)),
+        'status' => 'hired',
+    ]);
+    T::error($response, 422, 'VALIDATION_ERROR', 'Ошибки валидации отклика', [
+        'company', 'position', 'vacancyUrl', 'salaryMax', 'currency', 'appliedAt', 'stack', 'status',
+    ]);
+});
+
+test('создание отклика: значения по умолчанию и история', static function (): void {
+    $client = client();
+    $client->register();
+    $response = $client->request('POST', 'applications', [], [
+        'company' => '  Альфа Код ',
+        'position' => 'Frontend-разработчик',
+        'stack' => ['React', ' react ', 'TypeScript', ''],
+        'salaryMin' => '100000',
+        'salaryMax' => 150000,
+        'vacancyUrl' => 'https://example.com/vacancy/1',
+    ]);
+    T::status($response, 201, 'Создание');
+    $application = $response->body['application'];
+    T::same($application['company'], 'Альфа Код', 'Компания обрезана');
+    T::same($application['status'], 'found', 'Статус по умолчанию — found');
+    T::same($application['salaryMin'], 100000, 'Зарплата приводится к числу');
+    T::same($application['currency'], 'RUB', 'Валюта по умолчанию');
+    T::same($application['stack'], ['React', 'TypeScript'], 'Стек очищен от дублей и пробелов');
+    T::same($application['appliedAt'], null, 'Дата отклика не заполнена');
+    T::same(count($application['history']), 1, 'Одна запись истории');
+    T::same($application['history'][0]['fromStatus'], null, 'Первая запись без предыдущего статуса');
+    T::same($application['history'][0]['toStatus'], 'found', 'Первая запись — found');
+
+    $applied = $client->request('POST', 'applications', [], [
+        'company' => 'Бета',
+        'position' => 'React-разработчик',
+        'status' => 'applied',
+    ]);
+    T::status($applied, 201, 'Создание сразу со статусом applied');
+    T::same($applied->body['application']['appliedAt'], gmdate('Y-m-d'), 'Дата отклика проставляется автоматически');
+});
+
+test('редактирование отклика и запрет менять статус через PATCH', static function (): void {
+    $client = client();
+    $client->register();
+    $application = $client->createApplication(['company' => 'Оригинал', 'notes' => 'Заметка', 'nextActionAt' => '2027-01-10']);
+
+    $patched = $client->request('PATCH', 'applications/' . $application['id'], [], ['company' => 'Обновлённая', 'salaryMin' => 120000]);
+    T::status($patched, 200, 'PATCH отклика');
+    T::same($patched->body['application']['company'], 'Обновлённая', 'Компания обновлена');
+    T::same($patched->body['application']['position'], 'Frontend-разработчик', 'Незатронутые поля сохранены');
+    T::same($patched->body['application']['notes'], 'Заметка', 'Заметки сохранены');
+    T::same($patched->body['application']['salaryMin'], 120000, 'Зарплата обновлена');
+
+    $badStatus = $client->request('PATCH', 'applications/' . $application['id'], [], ['status' => 'offer']);
+    T::error($badStatus, 422, 'VALIDATION_ERROR', 'PATCH не меняет статус', ['status']);
+
+    $badSalary = $client->request('PATCH', 'applications/' . $application['id'], [], ['salaryMax' => 100000]);
+    T::error($badSalary, 422, 'VALIDATION_ERROR', 'Минимум больше максимума с учётом сохранённого значения', ['salaryMax']);
+
+    $missing = $client->request('PATCH', 'applications/99999', [], ['company' => 'X']);
+    T::error($missing, 404, 'NOT_FOUND', 'PATCH несуществующего отклика');
+});
+
+test('удаление отклика', static function (): void {
+    $client = client();
+    $client->register();
+    $application = $client->createApplication();
+
+    $deleted = $client->request('DELETE', 'applications/' . $application['id']);
+    T::same($deleted->status, 204, 'DELETE возвращает 204');
+    T::same($deleted->body, '', 'У DELETE пустое тело');
+    T::error($client->request('GET', 'applications/' . $application['id']), 404, 'NOT_FOUND', 'Удалённый отклик не найден');
+    T::error($client->request('DELETE', 'applications/' . $application['id']), 404, 'NOT_FOUND', 'Повторное удаление — 404');
+
+    $historyCount = $client->request('GET', 'dashboard')->body['totals']['total'];
+    T::same($historyCount, 0, 'Список пуст после удаления');
+});
+
+test('смена статуса: переходы, appliedAt и история', static function (): void {
+    $client = client();
+    $client->register();
+    $application = $client->createApplication();
+    $id = $application['id'];
+
+    $applied = $client->request('POST', "applications/{$id}/status", [], ['status' => 'applied', 'note' => 'Отправил резюме']);
+    T::status($applied, 200, 'found → applied');
+    T::same($applied->body['application']['status'], 'applied', 'Статус обновлён');
+    T::same($applied->body['application']['appliedAt'], gmdate('Y-m-d'), 'appliedAt проставлен');
+    T::same(count($applied->body['application']['history']), 2, 'История дополнена');
+    T::same($applied->body['application']['history'][1]['note'], 'Отправил резюме', 'Комментарий к переходу сохранён');
+
+    T::error($client->request('POST', "applications/{$id}/status", [], ['status' => 'applied']), 422, 'SAME_STATUS', 'Повторный статус');
+    T::error($client->request('POST', "applications/{$id}/status", [], ['status' => 'offer']), 422, 'INVALID_TRANSITION', 'applied → offer запрещён', ['status']);
+    T::error($client->request('POST', "applications/{$id}/status", [], ['status' => 'unknown']), 422, 'VALIDATION_ERROR', 'Неизвестный статус', ['status']);
+
+    T::status($client->request('POST', "applications/{$id}/status", [], ['status' => 'interview']), 200, 'applied → interview (можно перескочить этап)');
+    T::status($client->request('POST', "applications/{$id}/status", [], ['status' => 'offer']), 200, 'interview → offer');
+    T::error($client->request('POST', "applications/{$id}/status", [], ['status' => 'test']), 422, 'INVALID_TRANSITION', 'offer → test запрещён');
+    T::status($client->request('POST', "applications/{$id}/status", [], ['status' => 'withdrawn']), 200, 'offer → withdrawn');
+    T::status($client->request('POST', "applications/{$id}/status", [], ['status' => 'applied']), 200, 'withdrawn → applied (возобновление)');
+
+    $final = $client->request('GET', "applications/{$id}");
+    T::same(array_column($final->body['application']['history'], 'toStatus'), ['found', 'applied', 'interview', 'offer', 'withdrawn', 'applied'], 'История переходов по порядку');
+    T::same($final->body['application']['history'][2]['fromStatus'], 'applied', 'fromStatus предыдущего шага');
+});
+
+test('чужие данные изолированы', static function (): void {
+    $alice = client();
+    $alice->register('alice@example.com', 'password123', 'Алиса');
+    $application = $alice->createApplication(['company' => 'Секрет Алисы']);
+    $alice->request('POST', 'applications/' . $application['id'] . '/status', [], ['status' => 'applied']);
+
+    $bob = client();
+    $bob->register('bob@example.com', 'password123', 'Боб');
+
+    T::error($bob->request('GET', 'applications/' . $application['id']), 404, 'NOT_FOUND', 'Боб не читает отклик Алисы');
+    T::error($bob->request('PATCH', 'applications/' . $application['id'], [], ['company' => 'Взлом']), 404, 'NOT_FOUND', 'Боб не редактирует отклик Алисы');
+    T::error($bob->request('DELETE', 'applications/' . $application['id']), 404, 'NOT_FOUND', 'Боб не удаляет отклик Алисы');
+    T::error($bob->request('POST', 'applications/' . $application['id'] . '/status', [], ['status' => 'rejected']), 404, 'NOT_FOUND', 'Боб не меняет статус Алисы');
+
+    $list = $bob->request('GET', 'applications');
+    T::same($list->body['total'], 0, 'Список Боба пуст');
+    $dashboard = $bob->request('GET', 'dashboard');
+    T::same($dashboard->body['totals']['total'], 0, 'Дашборд Боба пуст');
+    $export = $bob->request('GET', 'export', ['format' => 'json']);
+    T::same($export->body['applications'], [], 'Экспорт Боба пуст');
+
+    $aliceView = $alice->request('GET', 'applications/' . $application['id']);
+    T::same($aliceView->body['application']['company'], 'Секрет Алисы', 'Данные Алисы не изменились');
+    T::same($aliceView->body['application']['status'], 'applied', 'Статус Алисы не изменился');
+});
+
+test('список: поиск, фильтры, сортировка, пагинация и фасеты', static function (): void {
+    $client = client();
+    $client->register();
+    $client->createApplication(['company' => 'Альфа Код', 'position' => 'React-разработчик', 'source' => 'hh.ru', 'status' => 'applied', 'salaryMin' => 100000, 'nextActionAt' => '2027-02-01', 'stack' => ['React', 'TypeScript']]);
+    $client->createApplication(['company' => 'Бета Софт', 'position' => 'Frontend-разработчик', 'source' => 'Хабр Карьера', 'status' => 'found', 'salaryMin' => 200000, 'stack' => ['Vue']]);
+    $client->createApplication(['company' => 'Вектор', 'position' => 'Junior React Developer', 'source' => 'hh.ru', 'status' => 'applied', 'salaryMin' => 80000, 'nextActionAt' => '2027-01-15', 'notes' => 'Нужен TypeScript']);
+    $client->createApplication(['company' => 'Гамма', 'position' => 'Верстальщик', 'source' => '', 'status' => 'rejected', 'salaryMin' => 200000, 'stack' => ['HTML', 'CSS']]);
+
+    $all = $client->request('GET', 'applications');
+    T::status($all, 200, 'Список');
+    T::same($all->body['total'], 4, 'Всего 4 отклика');
+    T::same($all->body['facets']['sources'], ['hh.ru', 'Хабр Карьера'], 'Источники для фильтра');
+    T::same($all->body['perPage'], 20, 'Размер страницы по умолчанию');
+    T::same($all->body['pages'], 1, 'Одна страница');
+
+    $search = $client->request('GET', 'applications', ['q' => 'АЛЬФА']);
+    T::same(array_column($search->body['items'], 'company'), ['Альфа Код'], 'Поиск по-русски без учёта регистра');
+
+    $multi = $client->request('GET', 'applications', ['q' => 'react junior']);
+    T::same(array_column($multi->body['items'], 'company'), ['Вектор'], 'Поиск по нескольким словам в разных полях');
+
+    $multiFields = $client->request('GET', 'applications', ['q' => 'react typescript']);
+    $multiCompanies = array_column($multiFields->body['items'], 'company');
+    sort($multiCompanies);
+    T::same($multiCompanies, ['Альфа Код', 'Вектор'], 'Слова могут находиться в разных полях отклика');
+
+    $byStatus = $client->request('GET', 'applications', ['status' => 'applied,rejected']);
+    T::same($byStatus->body['total'], 3, 'Фильтр по нескольким статусам');
+
+    $bySource = $client->request('GET', 'applications', ['source' => 'hh.ru']);
+    T::same($bySource->body['total'], 2, 'Фильтр по источнику');
+
+    $combined = $client->request('GET', 'applications', ['source' => 'hh.ru', 'status' => 'applied', 'q' => 'react']);
+    T::same($combined->body['total'], 2, 'Комбинация фильтров');
+
+    $byCompany = $client->request('GET', 'applications', ['sort' => 'company', 'order' => 'asc']);
+    T::same(array_column($byCompany->body['items'], 'company'), ['Альфа Код', 'Бета Софт', 'Вектор', 'Гамма'], 'Сортировка по компании');
+
+    $bySalary = $client->request('GET', 'applications', ['sort' => 'salaryMin', 'order' => 'desc']);
+    T::same(array_column($bySalary->body['items'], 'salaryMin'), [200000, 200000, 100000, 80000], 'Сортировка по зарплате');
+
+    $byNext = $client->request('GET', 'applications', ['sort' => 'nextActionAt', 'order' => 'asc']);
+    T::same(array_column($byNext->body['items'], 'nextActionAt'), ['2027-01-15', '2027-02-01', null, null], 'Пустые даты напоминаний — в конце');
+
+    $page1 = $client->request('GET', 'applications', ['sort' => 'company', 'order' => 'asc', 'perPage' => 2, 'page' => 1]);
+    T::same(array_column($page1->body['items'], 'company'), ['Альфа Код', 'Бета Софт'], 'Первая страница');
+    T::same($page1->body['pages'], 2, 'Две страницы');
+    $page2 = $client->request('GET', 'applications', ['sort' => 'company', 'order' => 'asc', 'perPage' => 2, 'page' => 2]);
+    T::same(array_column($page2->body['items'], 'company'), ['Вектор', 'Гамма'], 'Вторая страница');
+    $clamped = $client->request('GET', 'applications', ['page' => 99, 'perPage' => 2]);
+    T::same($clamped->body['page'], 2, 'Слишком большая страница прижимается к последней');
+
+    $bogus = $client->request('GET', 'applications', ['sort' => 'password; DROP TABLE users', 'order' => 'sideways', 'perPage' => 1000, 'status' => 'nonsense']);
+    T::status($bogus, 200, 'Некорректные параметры не ломают список');
+    T::same($bogus->body['total'], 4, 'Неизвестный статус игнорируется');
+    T::same($bogus->body['perPage'], 200, 'perPage ограничен сверху');
+});
+
+// ---------------------------------------------------------------------------
+// Демо, дашборд, экспорт и импорт
+// ---------------------------------------------------------------------------
+
+test('демо: вход, данные и сброс', static function (): void {
+    $client = demoClient();
+    $me = $client->request('GET', 'auth/me');
+    T::same($me->body['user']['isDemo'], true, 'Демо-пользователь помечен');
+    T::same($me->body['user']['email'], Validator::DEMO_EMAIL, 'Email демо-аккаунта');
+
+    $list = $client->request('GET', 'applications', ['perPage' => 200]);
+    T::same($list->body['total'], 18, 'В демо 18 откликов');
+
+    $created = $client->createApplication(['company' => 'Пользовательский отклик']);
+    T::same($client->request('GET', 'applications', ['perPage' => 200])->body['total'], 19, 'Демо можно дополнять');
+
+    // Вход без сброса сохраняет изменения (например, во второй вкладке).
+    $second = new TestClient($client->app);
+    T::status($second->request('POST', 'auth/demo', [], ['reset' => false]), 200, 'Повторный вход в демо без сброса');
+    T::status($second->request('GET', 'applications/' . $created['id']), 200, 'Созданный отклик на месте');
+
+    $reset = $client->request('POST', 'demo/reset', [], []);
+    T::status($reset, 200, 'Сброс демо');
+    T::same($client->request('GET', 'applications', ['perPage' => 200])->body['total'], 18, 'После сброса снова 18 откликов');
+    T::same($client->request('GET', 'applications/' . $created['id'])->status, 404, 'Лишний отклик удалён');
+
+    $defaultLogin = client();
+    T::status($defaultLogin->request('POST', 'auth/demo', [], []), 200, 'Вход в демо по умолчанию');
+    T::same($defaultLogin->request('GET', 'applications', ['perPage' => 200])->body['total'], 18, 'Вход в демо пересоздаёт данные');
+});
+
+test('обычный пользователь не может сбросить демо', static function (): void {
+    $client = client();
+    $client->register();
+    T::error($client->request('POST', 'demo/reset'), 403, 'FORBIDDEN', 'Сброс демо для обычного пользователя');
+});
+
+test('дашборд: воронка, конверсия, время ответа, активность, источники, внимание', static function (): void {
+    $client = demoClient();
+    $response = $client->request('GET', 'dashboard');
+    T::status($response, 200, 'Дашборд');
+    $dashboard = $response->body;
+
+    T::same($dashboard['totals']['total'], 18, 'Всего откликов');
+    T::same($dashboard['totals']['active'], 9, 'Активных откликов');
+    T::same($dashboard['totals']['offers'], 1, 'Офферов');
+    T::same($dashboard['totals']['rejected'], 6, 'Отказов');
+    T::same($dashboard['totals']['withdrawn'], 2, 'Отозванных');
+
+    $funnel = array_column($dashboard['funnel'], 'count', 'stage');
+    T::same($funnel, ['found' => 18, 'applied' => 17, 'test' => 10, 'screening' => 8, 'interview' => 5, 'offer' => 1], 'Воронка кумулятивная и монотонная');
+    T::same(array_keys($dashboard['byStatus']), Validator::STATUSES, 'Счётчики по всем статусам');
+    T::same($dashboard['byStatus']['found'], 1, 'В статусе found один отклик');
+
+    T::same($dashboard['conversion']['responseRate'], 70.6, 'Конверсия в ответ');
+    T::same($dashboard['conversion']['interviewRate'], 29.4, 'Конверсия в интервью');
+    T::same($dashboard['conversion']['offerRate'], 5.9, 'Конверсия в оффер');
+    T::same($dashboard['responseTime']['sampleSize'], 12, 'Выборка времени ответа');
+    T::same($dashboard['responseTime']['averageDays'], 5.2, 'Среднее время до ответа');
+
+    T::same(count($dashboard['weekly']), 8, 'Восемь недель активности');
+    T::same(array_sum(array_column($dashboard['weekly'], 'count')), 18, 'Все отклики попали в окно активности');
+    T::same($dashboard['weekly'][7]['weekStart'], gmdate('Y-m-d', strtotime('monday this week', strtotime(gmdate('Y-m-d')))), 'Последняя неделя начинается с понедельника');
+    T::true($dashboard['weekly'][0]['weekStart'] < $dashboard['weekly'][7]['weekStart'], 'Недели идут по возрастанию');
+
+    $sources = array_column($dashboard['sources'], 'source');
+    T::true(in_array('hh.ru', $sources, true), 'Источник hh.ru в статистике');
+    $hh = array_values(array_filter($dashboard['sources'], static fn (array $row): bool => $row['source'] === 'hh.ru'))[0];
+    T::true($hh['total'] >= 5 && $hh['responded'] > 0, 'По источнику считается ответы');
+
+    $attention = $dashboard['attention'];
+    T::true(count($attention) >= 3, 'Есть отклики, требующие внимания');
+    $dates = array_column($attention, 'nextActionAt');
+    $sorted = $dates;
+    sort($sorted);
+    T::same($dates, $sorted, 'Напоминания отсортированы по дате');
+    $days = array_column($attention, 'daysUntil');
+    T::same(min($days), -1, 'Есть просроченное напоминание');
+    T::true(max($days) <= 3, 'В список внимания не попадают напоминания дальше 3 дней');
+    $statuses = array_unique(array_column($attention, 'status'));
+    T::true(array_intersect($statuses, ['offer', 'rejected', 'withdrawn']) === [], 'Закрытые отклики не требуют внимания');
+
+    T::same(count($dashboard['recent']), 5, 'Последние 5 откликов');
+    T::true(!isset($dashboard['recent'][0]['history']), 'В списке recent нет истории');
+});
+
+test('дашборд пустого аккаунта', static function (): void {
+    $client = client();
+    $client->register();
+    $dashboard = $client->request('GET', 'dashboard')->body;
+    T::same($dashboard['totals']['total'], 0, 'Нет откликов');
+    T::same($dashboard['conversion']['responseRate'], 0.0, 'Нулевая конверсия');
+    T::same($dashboard['responseTime']['averageDays'], null, 'Нет данных о времени ответа');
+    T::same($dashboard['attention'], [], 'Нет напоминаний');
+    T::same(count($dashboard['weekly']), 8, 'Недели всё равно возвращаются');
+});
+
+test('экспорт JSON и CSV', static function (): void {
+    $client = demoClient();
+    $json = $client->request('GET', 'export', ['format' => 'json']);
+    T::status($json, 200, 'Экспорт JSON');
+    T::same($json->body['version'], 1, 'Версия экспорта');
+    T::same(count($json->body['applications']), 18, '18 откликов в экспорте');
+    T::true(str_contains((string) $json->headers['Content-Disposition'], 'attachment; filename="otkliki-'), 'JSON скачивается файлом');
+    T::true(!isset($json->body['applications'][0]['id']), 'id не входит в экспорт');
+    T::true(isset($json->body['applications'][0]['history'][0]['toStatus']), 'История статусов входит в JSON-экспорт');
+    T::true(!isset($json->body['applications'][0]['history'][0]['id']), 'id событий истории не экспортируются');
+
+    $csv = $client->request('GET', 'export', ['format' => 'csv']);
+    T::status($csv, 200, 'Экспорт CSV');
+    T::same(substr((string) $csv->body, 0, 3), "\xEF\xBB\xBF", 'CSV начинается с BOM');
+    T::true(str_contains((string) $csv->headers['Content-Type'], 'text/csv'), 'Content-Type CSV');
+    $lines = explode("\r\n", trim((string) $csv->body));
+    T::same(count($lines), 19, 'Строка заголовков + 18 откликов');
+    T::true(str_starts_with($lines[0], "\xEF\xBB\xBFКомпания;Должность;Статус;"), 'Заголовки CSV');
+    T::true(str_contains($lines[1], 'Альфа Код;Frontend-разработчик (React);Оффер;'), 'Первая строка CSV');
+
+    $bad = $client->request('GET', 'export', ['format' => 'xml']);
+    T::error($bad, 422, 'VALIDATION_ERROR', 'Неизвестный формат экспорта', ['format']);
+});
+
+test('CSV: экранирование и защита от формул', static function (): void {
+    $client = client();
+    $client->register();
+    $client->createApplication([
+        'company' => '=SUM(A1:A2)',
+        'position' => 'Разработчик; "React"',
+        'notes' => "первая строка\nвторая строка",
+        'contacts' => '+7 900 000-00-00',
+    ]);
+    $csv = $client->request('GET', 'export', ['format' => 'csv'])->body;
+    T::true(str_contains((string) $csv, "'=SUM(A1:A2)"), 'Формула в компании обезврежена');
+    T::true(str_contains((string) $csv, '"Разработчик; ""React"""'), 'Точка с запятой и кавычки экранированы');
+    T::true(str_contains((string) $csv, "\"первая строка\nвторая строка\""), 'Перенос строки внутри кавычек');
+    T::true(str_contains((string) $csv, "'+7 900 000-00-00"), 'Телефон не превращается в формулу');
+});
+
+test('импорт JSON: успех, ошибки и round-trip', static function (): void {
+    $demo = demoClient();
+    $exported = $demo->request('GET', 'export', ['format' => 'json'])->body;
+
+    $client = client();
+    $client->register('import@example.com');
+    $imported = $client->request('POST', 'import', [], $exported);
+    T::status($imported, 201, 'Импорт экспорта демо');
+    T::same($imported->body['imported'], 18, 'Импортировано 18');
+    T::same($client->request('GET', 'applications', ['perPage' => 200])->body['total'], 18, 'Все отклики на месте');
+    $dashboard = $client->request('GET', 'dashboard')->body;
+    T::same(array_column($dashboard['funnel'], 'count', 'stage'), ['found' => 18, 'applied' => 17, 'test' => 10, 'screening' => 8, 'interview' => 5, 'offer' => 1], 'Воронка восстановлена');
+    T::same(count($dashboard['attention']), 8, 'Напоминания восстановлены вместе с датами');
+    T::same($dashboard['attention'][0]['daysUntil'], -1, 'Просроченное напоминание восстановлено');
+    T::same($dashboard['responseTime']['averageDays'], 5.2, 'Время ответа восстановлено из истории');
+    $applied = $client->request('GET', 'applications', ['q' => 'Гиперборея'])->body['items'][0];
+    T::same($applied['status'], 'applied', 'Статус сохранён');
+    T::same($applied['nextActionAt'] !== null, true, 'Дата напоминания сохранена');
+    $appliedDetails = $client->request('GET', 'applications/' . $applied['id'])->body['application'];
+    T::same(count($appliedDetails['history']), 2, 'История статусов восстановлена');
+
+    // Импорт без истории создаёт одно начальное событие.
+    $raw = $client->request('POST', 'import', [], ['applications' => [
+        ['company' => 'Без истории', 'position' => 'Frontend-разработчик', 'status' => 'test'],
+    ]]);
+    T::status($raw, 201, 'Импорт без истории');
+    $rawApp = $client->request('GET', 'applications', ['q' => 'Без истории'])->body['items'][0];
+    $rawDetails = $client->request('GET', 'applications/' . $rawApp['id'])->body['application'];
+    T::same(count($rawDetails['history']), 1, 'Одно событие истории');
+    T::same($rawDetails['history'][0]['toStatus'], 'test', 'Начальный статус — из импорта');
+    T::same($rawDetails['appliedAt'], gmdate('Y-m-d'), 'Дата отклика проставлена для статуса test');
+
+    // Некорректная история отклоняется.
+    $badHistory = $client->request('POST', 'import', [], ['applications' => [[
+        'company' => 'Плохая история',
+        'position' => 'Разработчик',
+        'status' => 'applied',
+        'history' => [
+            ['fromStatus' => null, 'toStatus' => 'found', 'changedAt' => '2026-12-02T10:00:00+00:00'],
+            ['fromStatus' => 'found', 'toStatus' => 'rejected', 'changedAt' => '2026-12-01T10:00:00+00:00'],
+        ],
+    ]]]);
+    T::error($badHistory, 422, 'VALIDATION_ERROR', 'История с ошибками отклоняется', ['applications.0.history']);
+
+    $before = $client->request('GET', 'applications')->body['total'];
+    $invalid = $client->request('POST', 'import', [], ['applications' => [
+        ['company' => 'Ок', 'position' => 'Разработчик'],
+        ['company' => '', 'position' => 'Разработчик', 'status' => 'hired'],
+    ]]);
+    T::error($invalid, 422, 'VALIDATION_ERROR', 'Ошибка в одной строке отменяет импорт', ['applications.1.company', 'applications.1.status']);
+    T::same($client->request('GET', 'applications')->body['total'], $before, 'Частичного импорта нет');
+
+    T::error($client->request('POST', 'import', [], ['applications' => []]), 422, 'VALIDATION_ERROR', 'Пустой импорт', ['applications']);
+    T::error($client->request('POST', 'import', [], []), 422, 'VALIDATION_ERROR', 'Нет массива applications', ['applications']);
+    $tooMany = array_fill(0, Validator::MAX_IMPORT_ITEMS + 1, ['company' => 'К', 'position' => 'П']);
+    T::error($client->request('POST', 'import', [], ['applications' => $tooMany]), 422, 'VALIDATION_ERROR', 'Лимит импорта', ['applications']);
+});
+
+test('неизвестные маршруты и методы', static function (): void {
+    $client = client();
+    $client->register();
+    T::error($client->request('GET', 'unknown/route'), 404, 'NOT_FOUND', 'Неизвестный маршрут');
+    $wrongMethod = $client->request('DELETE', 'applications');
+    T::error($wrongMethod, 405, 'METHOD_NOT_ALLOWED', 'Неподдерживаемый метод');
+    T::same($wrongMethod->headers['Allow'] ?? null, 'GET, POST', 'Заголовок Allow');
+});
+
+// ---------------------------------------------------------------------------
+// Запуск
+// ---------------------------------------------------------------------------
+
+$started = microtime(true);
+foreach ($GLOBALS['__tests'] as $name => $callback) {
+    $failedBefore = T::$failed;
+    try {
+        $callback();
+    } catch (Throwable $exception) {
+        T::fail($name . ': необработанное исключение ' . $exception::class . ' — ' . $exception->getMessage() . ' в ' . $exception->getFile() . ':' . $exception->getLine());
+    }
+    $ok = T::$failed === $failedBefore;
+    echo ($ok ? '  ok   ' : '  FAIL ') . $name . PHP_EOL;
+}
+
+echo PHP_EOL . 'Проверок пройдено: ' . T::$passed . ', провалено: ' . T::$failed . PHP_EOL;
+if (T::$failures !== []) {
+    echo PHP_EOL . 'Ошибки:' . PHP_EOL;
+    foreach (T::$failures as $failure) {
+        echo ' - ' . $failure . PHP_EOL;
+    }
+}
+printf('Время: %.3f с%s', microtime(true) - $started, PHP_EOL);
+
+foreach ($GLOBALS['__dbs'] as $db) {
+    foreach (['', '-wal', '-shm'] as $suffix) {
+        if (is_file($db . $suffix)) {
+            @unlink($db . $suffix);
+        }
+    }
+}
+
+exit(T::$failed > 0 ? 1 : 0);
