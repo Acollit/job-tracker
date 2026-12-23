@@ -8,10 +8,10 @@ async function expectNoHorizontalOverflow(page: Page, label: string) {
   await page.waitForTimeout(250)
   const metrics = await page.evaluate(() => {
     const viewport = window.innerWidth
-    const document = document.documentElement.scrollWidth
+    const docWidth = document.documentElement.scrollWidth
     // При переполнении перечисляем элементы, выходящие за вьюпорт, — так причина видна в отчёте CI.
     const offenders: string[] = []
-    if (document > viewport) {
+    if (docWidth > viewport) {
       for (const el of document.querySelectorAll<HTMLElement>('body *')) {
         const rect = el.getBoundingClientRect()
         if (rect.width === 0 || rect.height === 0) continue
@@ -23,11 +23,11 @@ async function expectNoHorizontalOverflow(page: Page, label: string) {
         }
       }
     }
-    return { viewport, document, offenders: offenders.slice(0, 10) }
+    return { viewport, docWidth, offenders: offenders.slice(0, 10) }
   })
   expect(
-    metrics.document,
-    `горизонтальная прокрутка на «${label}»: ${metrics.document}px > ${metrics.viewport}px; ${metrics.offenders.join(' | ')}`,
+    metrics.docWidth,
+    `горизонтальная прокрутка на «${label}»: ${metrics.docWidth}px > ${metrics.viewport}px; ${metrics.offenders.join(' | ')}`,
   ).toBeLessThanOrEqual(metrics.viewport)
 }
 
