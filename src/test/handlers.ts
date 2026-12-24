@@ -69,8 +69,12 @@ const basePayload: ApplicationPayload = {
   nextActionNote: '',
 }
 
-function makeApplication(id: number, seed: FakeApplicationSeed, historyId: number): { application: ApplicationWithHistory } {
-  const timestamp = nowIso()
+function makeApplication(
+  id: number,
+  seed: FakeApplicationSeed,
+  historyId: number,
+  timestamp: string = nowIso(),
+): { application: ApplicationWithHistory } {
   const status: Status = seed.status ?? 'found'
   const fields: ApplicationPayload = {
     ...basePayload,
@@ -128,15 +132,18 @@ export function seedBackend(seeds: FakeApplicationSeed[]): ApplicationWithHistor
   backend.items = []
   backend.nextId = 1
   backend.nextHistoryId = 1
-  const created = seeds.map((seed) => addSeed(seed))
+  // Все записи сида получают одну метку времени: иначе порядок по updatedAt desc
+  // зависел бы от перехода через границу миллисекунды, и пагинация «плавала» бы.
+  const seededAt = nowIso()
+  const created = seeds.map((seed) => addSeed(seed, seededAt))
   backend.demoSeed = clone(backend.items)
   return created
 }
 
-function addSeed(seed: FakeApplicationSeed): ApplicationWithHistory {
+function addSeed(seed: FakeApplicationSeed, timestamp: string = nowIso()): ApplicationWithHistory {
   const id = backend.nextId++
   const historyId = backend.nextHistoryId++
-  const { application } = makeApplication(id, seed, historyId)
+  const { application } = makeApplication(id, seed, historyId, timestamp)
   backend.items.push(application)
   return application
 }
