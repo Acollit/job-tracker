@@ -98,6 +98,16 @@ test.describe('Отклики: список, фильтры и канбан', ()
     await expect(page.getByRole('table')).toContainText('Гиперборея')
     await expect(page.getByRole('table')).not.toContainText('Альфа Код')
     await expect(page.getByText(/Найдено:/)).toContainText(/1\s+отклик/)
+    await expect(page.getByRole('button', { name: 'По релевантности' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('table').locator('mark').filter({ hasText: 'Гиперборея' }).first()).toBeVisible()
+
+    // Поиск по заметкам показывает сниппет с подсветкой и объясняет, почему отклик найден.
+    await search.fill('портфолио')
+    await expect(page.getByRole('table')).toContainText('Студия Пиксель')
+    await expect(page.getByRole('table')).toContainText('Заметки:')
+    await expect(
+      page.getByRole('table').locator('mark').filter({ hasText: 'портфолио' }).first(),
+    ).toBeVisible()
 
     await search.fill('нет-такой-компании')
     await expect(page.getByText('Ничего не найдено')).toBeVisible()

@@ -56,6 +56,20 @@ describe('parseFilters', () => {
     expect(parseFilters(params('sort=updatedAt')).order).toBe('desc')
     expect(parseFilters(params('sort=salaryMin')).order).toBe('desc')
   })
+
+  it('при поиске по умолчанию выбирает релевантность, а без поиска игнорирует её', () => {
+    const found = parseFilters(params('q=react'))
+    expect(found.sort).toBe('relevance')
+    expect(found.order).toBe('desc')
+
+    const explicitDate = parseFilters(params('q=react&sort=updatedAt'))
+    expect(explicitDate.sort).toBe('updatedAt')
+    expect(explicitDate.order).toBe('desc')
+
+    const withoutQuery = parseFilters(params('sort=relevance&order=asc'))
+    expect(withoutQuery.sort).toBe('updatedAt')
+    expect(withoutQuery.order).toBe('asc')
+  })
 })
 
 describe('filtersToSearchParams', () => {
@@ -69,14 +83,30 @@ describe('filtersToSearchParams', () => {
       q: 'typescript',
       status: 'offer',
       source: 'Хабр Карьера',
+      sort: 'company',
+      order: 'asc',
       page: 2,
     })
     expect([...search.entries()]).toEqual([
       ['q', 'typescript'],
       ['status', 'offer'],
       ['source', 'Хабр Карьера'],
+      ['sort', 'company'],
       ['page', '2'],
     ])
+  })
+
+  it('при поиске опускает релевантность, но явно сохраняет другую сортировку', () => {
+    const relevance = filtersToSearchParams({ ...DEFAULT_FILTERS, q: 'react', sort: 'relevance' })
+    expect([...relevance.entries()]).toEqual([['q', 'react']])
+
+    const byDate = filtersToSearchParams({ ...DEFAULT_FILTERS, q: 'react', sort: 'updatedAt' })
+    expect([...byDate.entries()]).toEqual([
+      ['q', 'react'],
+      ['sort', 'updatedAt'],
+    ])
+    expect(parseFilters(byDate).sort).toBe('updatedAt')
+    expect(parseFilters(relevance).sort).toBe('relevance')
   })
 
   it('сериализует нестандартный порядок сортировки', () => {
@@ -194,10 +224,12 @@ describe('вспомогательные функции фильтров', () =>
     expect(defaultOrderForSort('createdAt')).toBe('desc')
     expect(defaultOrderForSort('salaryMin')).toBe('desc')
     expect(defaultOrderForSort('status')).toBe('desc')
+    expect(defaultOrderForSort('relevance')).toBe('desc')
   })
 
   it('isSortField принимает только известные поля сортировки', () => {
     expect(isSortField('salaryMax')).toBe(true)
+    expect(isSortField('relevance')).toBe(true)
     expect(isSortField('password')).toBe(false)
   })
 

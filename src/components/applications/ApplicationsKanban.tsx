@@ -19,22 +19,33 @@ import { STATUSES, type Application, type Status } from '../../types'
 import { ACTIVE_STATUSES, isStatus, STATUS_META } from '../../lib/statuses'
 import { formatSalary, formatShortDate, localTodayIso } from '../../lib/format'
 import { cx } from '../../lib/cx'
+import { HighlightedText } from '../ui/HighlightedText'
+import { NotesSnippet } from './NotesSnippet'
+
+const EMPTY_TERMS: readonly string[] = []
+const EMPTY_SNIPPETS: Record<string, string> = {}
 
 interface ApplicationsKanbanProps {
   items: Application[]
   /** Статус, выбранный в фильтре: колонка подсвечивается, но все колонки остаются доступны. */
   highlightedStatus: Status | ''
   onMove: (application: Application, target: Status) => void
+  searchTerms?: readonly string[]
+  searchSnippets?: Record<string, string>
 }
 
 function KanbanCard({
   application,
   today,
   overlay = false,
+  searchTerms = EMPTY_TERMS,
+  snippet,
 }: {
   application: Application
   today: string
   overlay?: boolean
+  searchTerms?: readonly string[]
+  snippet?: string
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useDraggable({
     id: application.id,
@@ -64,7 +75,7 @@ function KanbanCard({
           to={`/applications/${application.id}`}
           className="min-w-0 rounded-sm text-sm font-medium break-words text-slate-900 underline-offset-2 hover:text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
         >
-          {application.company}
+          <HighlightedText text={application.company} terms={searchTerms} />
         </Link>
         {!overlay && (
           <button
@@ -79,7 +90,10 @@ function KanbanCard({
           </button>
         )}
       </div>
-      <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-slate-500">{application.position}</p>
+      <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-slate-500">
+        <HighlightedText text={application.position} terms={searchTerms} />
+      </p>
+      {snippet && <NotesSnippet text={snippet} terms={searchTerms} className="mt-1.5 line-clamp-2" />}
 
       {(salary !== '—' || application.nextActionAt !== null) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
@@ -106,11 +120,15 @@ function KanbanColumn({
   items,
   highlighted,
   today,
+  searchTerms,
+  searchSnippets,
 }: {
   status: Status
   items: Application[]
   highlighted: boolean
   today: string
+  searchTerms: readonly string[]
+  searchSnippets: Record<string, string>
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: status })
   const meta = STATUS_META[status]
@@ -146,7 +164,13 @@ function KanbanColumn({
           </p>
         ) : (
           items.map((application) => (
-            <KanbanCard key={application.id} application={application} today={today} />
+            <KanbanCard
+              key={application.id}
+              application={application}
+              today={today}
+              searchTerms={searchTerms}
+              snippet={searchSnippets[application.id]}
+            />
           ))
         )}
       </div>
@@ -158,7 +182,13 @@ function KanbanColumn({
  * Канбан по статусам на dnd-kit: карточки перетаскиваются за ручку (мышь, палец, клавиатура).
  * Перенос между колонками передаёт onMove; допустимость перехода проверяют страница и сервер.
  */
-export function ApplicationsKanban({ items, highlightedStatus, onMove }: ApplicationsKanbanProps) {
+export function ApplicationsKanban({
+  items,
+  highlightedStatus,
+  onMove,
+  searchTerms = EMPTY_TERMS,
+  searchSnippets = EMPTY_SNIPPETS,
+}: ApplicationsKanbanProps) {
   const [activeId, setActiveId] = useState<number | null>(null)
   const today = localTodayIso()
 
@@ -217,12 +247,22 @@ export function ApplicationsKanban({ items, highlightedStatus, onMove }: Applica
               items={groups[status]}
               highlighted={highlightedStatus === status}
               today={today}
+              searchTerms={searchTerms}
+              searchSnippets={searchSnippets}
             />
           ))}
         </div>
 
         <DragOverlay dropAnimation={null}>
-          {activeApplication ? <KanbanCard application={activeApplication} today={today} overlay /> : null}
+          {activeApplication ? (
+            <KanbanCard
+              application={activeApplication}
+              today={today}
+              overlay
+              searchTerms={searchTerms}
+              snippet={searchSnippets[activeApplication.id]}
+            />
+          ) : null}
         </DragOverlay>
       </DndContext>
 

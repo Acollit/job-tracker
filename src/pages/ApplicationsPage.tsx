@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Columns3,
   Inbox,
+  ListOrdered,
   Plus,
   Search,
   SearchX,
@@ -15,6 +16,7 @@ import { STATUSES, type Application, type ApplicationsFilters, type Status } fro
 import { STATUS_META, canTransition, transitionHint } from '../lib/statuses'
 import {
   buildApplicationsQuery,
+  DEFAULT_FILTERS,
   defaultOrderForSort,
   hasActiveFilters,
   parseFilters,
@@ -169,10 +171,19 @@ export default function ApplicationsPage() {
     if (trimmed === filters.q) return
     const timer = window.setTimeout(() => {
       lastPushedSearch.current = trimmed
-      updateFilters({ q: trimmed, page: 1 }, { replace: true })
+      const patch: Partial<ApplicationsFilters> = { q: trimmed, page: 1 }
+      // Поиск по умолчанию сортирует по релевантности; очистка возвращает сортировку по дате.
+      if (trimmed !== '' && filters.sort === DEFAULT_FILTERS.sort) {
+        patch.sort = 'relevance'
+        patch.order = defaultOrderForSort('relevance')
+      } else if (trimmed === '' && filters.sort === 'relevance') {
+        patch.sort = DEFAULT_FILTERS.sort
+        patch.order = defaultOrderForSort(DEFAULT_FILTERS.sort)
+      }
+      updateFilters(patch, { replace: true })
     }, SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [searchText, filters.q, updateFilters])
+  }, [searchText, filters.q, filters.sort, updateFilters])
 
   // Сервер мог ограничить номер страницы (например, после удаления последнего элемента).
   // Сверяемся с currentData: data может ещё хранить ответ для предыдущих фильтров,
@@ -192,6 +203,17 @@ export default function ApplicationsPage() {
     lastPushedSearch.current = ''
     setSearchText('')
     updateFilters(resetFilterPatch(filters))
+  }
+
+  const clearSearch = () => {
+    lastPushedSearch.current = ''
+    setSearchText('')
+    const patch: Partial<ApplicationsFilters> = { q: '', page: 1 }
+    if (filters.sort === 'relevance') {
+      patch.sort = DEFAULT_FILTERS.sort
+      patch.order = defaultOrderForSort(DEFAULT_FILTERS.sort)
+    }
+    updateFilters(patch, { replace: true })
   }
 
   const handleSort = (field: ApplicationsFilters['sort']) => {
@@ -272,11 +294,7 @@ export default function ApplicationsPage() {
             {searchText !== '' && (
               <button
                 type="button"
-                onClick={() => {
-                  setSearchText('')
-                  lastPushedSearch.current = ''
-                  updateFilters({ q: '', page: 1 }, { replace: true })
-                }}
+                onClick={clearSearch}
                 aria-label="Очистить поиск"
                 className="absolute top-1/2 right-2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
@@ -286,6 +304,38 @@ export default function ApplicationsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {filters.q !== '' && (
+              <button
+                type="button"
+                aria-pressed={filters.sort === 'relevance'}
+                onClick={() => {
+                  const active = filters.sort === 'relevance'
+                  updateFilters(
+                    active
+                      ? {
+                          sort: DEFAULT_FILTERS.sort,
+                          order: defaultOrderForSort(DEFAULT_FILTERS.sort),
+                          page: 1,
+                        }
+                      : { sort: 'relevance', order: defaultOrderForSort('relevance'), page: 1 },
+                  )
+                }}
+                title={
+                  filters.sort === 'relevance'
+                    ? 'Показать сначала недавно обновлённые'
+                    : 'Сортировать по релевантности'
+                }
+                className={cx(
+                  'inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-medium ring-1 transition-colors ring-inset focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                  filters.sort === 'relevance'
+                    ? 'bg-indigo-50 text-indigo-700 ring-indigo-200'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50 hover:text-slate-900',
+                )}
+              >
+                <ListOrdered className="size-4" aria-hidden="true" />
+                По релевантности
+              </button>
+            )}
             <label htmlFor="applications-source" className="sr-only">
               Источник
             </label>
@@ -337,7 +387,9 @@ export default function ApplicationsPage() {
             <p className="text-xs leading-relaxed text-slate-500">
               {filters.view === 'kanban'
                 ? 'В канбане фильтр по статусу подсвечивает колонку, а поиск и источник ограничивают карточки.'
-                : 'Сортировка и фильтры применяются на сервере; номер страницы сбрасывается при их изменении.'}
+                : filters.q !== ''
+                  ? 'Поиск идёт по словам и их началу; все слова должны встретиться. По релевантности выше совпадения в компании и должности, ниже — в заметках.'
+                  : 'Сортировка и фильтры применяются на сервере; номер страницы сбрасывается при их изменении.'}
             </p>
             <button
               type="button"
@@ -426,7 +478,14 @@ export default function ApplicationsPage() {
             )
           ) : filters.view === 'table' ? (
             <>
-              <ApplicationsTable items={data.items} sort={filters.sort} order={filters.order} onSort={handleSort} />
+              <ApplicationsTable
+                items={data.items}
+                sort={filters.sort}
+                order={filters.order}
+                onSort={handleSort}
+                searchTerms={data.search?.terms}
+                searchSnippets={data.search?.snippets}
+              />
 
               <nav
                 aria-label="Пагинация списка откликов"

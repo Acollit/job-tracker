@@ -32,7 +32,8 @@ export function parseFilters(params: URLSearchParams): ApplicationsFilters {
   const status = isStatus(rawStatus) ? rawStatus : ''
   const source = (params.get('source') ?? '').trim().slice(0, 60)
   const rawSort = params.get('sort') ?? ''
-  const sort: SortField = isSortField(rawSort) ? rawSort : DEFAULT_FILTERS.sort
+  let sort: SortField = isSortField(rawSort) ? rawSort : q !== '' ? 'relevance' : DEFAULT_FILTERS.sort
+  if (sort === 'relevance' && q === '') sort = DEFAULT_FILTERS.sort
   const rawOrder = params.get('order') ?? ''
   const order: SortOrder = rawOrder === 'asc' || rawOrder === 'desc' ? rawOrder : defaultOrderForSort(sort)
   const rawPage = Number(params.get('page') ?? '1')
@@ -50,7 +51,9 @@ export function filtersToSearchParams(filters: ApplicationsFilters): URLSearchPa
   if (filters.q !== '') params.set('q', filters.q)
   if (filters.status !== '') params.set('status', filters.status)
   if (filters.source !== '') params.set('source', filters.source)
-  if (filters.sort !== DEFAULT_FILTERS.sort) params.set('sort', filters.sort)
+  // При активном поиске сортировка по умолчанию — релевантность; явный выбор updatedAt пишем в URL.
+  const defaultSort: SortField = filters.q !== '' ? 'relevance' : DEFAULT_FILTERS.sort
+  if (filters.sort !== defaultSort) params.set('sort', filters.sort)
   if (filters.order !== defaultOrderForSort(filters.sort)) params.set('order', filters.order)
   if (filters.page !== 1) params.set('page', String(filters.page))
   if (filters.view !== 'table') params.set('view', filters.view)
@@ -58,11 +61,12 @@ export function filtersToSearchParams(filters: ApplicationsFilters): URLSearchPa
 }
 
 export function hasActiveFilters(filters: ApplicationsFilters): boolean {
+  const defaultSort: SortField = filters.q !== '' ? 'relevance' : DEFAULT_FILTERS.sort
   return (
     filters.q !== '' ||
     filters.status !== '' ||
     filters.source !== '' ||
-    filters.sort !== DEFAULT_FILTERS.sort ||
+    filters.sort !== defaultSort ||
     filters.order !== defaultOrderForSort(filters.sort)
   )
 }

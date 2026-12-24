@@ -13,6 +13,8 @@ import { ACTIVE_STATUSES } from '../../lib/statuses'
 import { formatDate, formatSalary, localTodayIso } from '../../lib/format'
 import { cx } from '../../lib/cx'
 import { StatusBadge } from '../ui/StatusBadge'
+import { HighlightedText } from '../ui/HighlightedText'
+import { NotesSnippet } from './NotesSnippet'
 
 declare module '@tanstack/react-table' {
   // Мета колонок: подпись для сортируемой колонки и выравнивание.
@@ -28,9 +30,18 @@ interface ApplicationsTableProps {
   sort: SortField
   order: SortOrder
   onSort: (field: SortField) => void
+  searchTerms?: readonly string[]
+  searchSnippets?: Record<string, string>
 }
 
-const columns: ColumnDef<Application>[] = [
+const EMPTY_TERMS: readonly string[] = []
+const EMPTY_SNIPPETS: Record<string, string> = {}
+
+function createColumns(
+  searchTerms: readonly string[],
+  searchSnippets: Record<string, string>,
+): ColumnDef<Application>[] {
+  return [
   {
     id: 'company',
     accessorKey: 'company',
@@ -38,18 +49,24 @@ const columns: ColumnDef<Application>[] = [
     meta: { sortField: 'company' },
     cell: ({ row }) => {
       const application = row.original
+      const snippet = searchSnippets[application.id]
       return (
-        <div className="min-w-0 max-w-[280px]">
+        <div className="max-w-[280px] min-w-0">
           <Link
             to={`/applications/${application.id}`}
             className="rounded-sm font-medium text-slate-900 underline-offset-2 transition-colors hover:text-indigo-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
           >
-            {application.company}
+            <HighlightedText text={application.company} terms={searchTerms} />
           </Link>
-          <p className="mt-0.5 truncate text-xs text-slate-500">{application.position}</p>
+          <p className="mt-0.5 truncate text-xs text-slate-500">
+            <HighlightedText text={application.position} terms={searchTerms} />
+          </p>
           {application.location !== '' && (
-            <p className="mt-0.5 truncate text-xs text-slate-500">{application.location}</p>
+            <p className="mt-0.5 truncate text-xs text-slate-500">
+              <HighlightedText text={application.location} terms={searchTerms} />
+            </p>
           )}
+          {snippet && <NotesSnippet text={snippet} terms={searchTerms} className="mt-1 line-clamp-2" />}
         </div>
       )
     },
@@ -90,7 +107,7 @@ const columns: ColumnDef<Application>[] = [
         <span className="text-slate-500">—</span>
       ) : (
         <span className="inline-flex max-w-[140px] truncate rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
-          {source}
+          <HighlightedText text={source} terms={searchTerms} />
         </span>
       )
     },
@@ -139,7 +156,8 @@ const columns: ColumnDef<Application>[] = [
       </span>
     ),
   },
-]
+  ]
+}
 
 function SortIcon({ active, order }: { active: boolean; order: SortOrder }) {
   if (!active) return <ArrowUpDown className="size-3.5 text-slate-500" aria-hidden="true" />
@@ -154,9 +172,20 @@ function SortIcon({ active, order }: { active: boolean; order: SortOrder }) {
  * Таблица откликов на TanStack Table: колонки, сортировка (серверная, через URL),
  * на десктопе — таблица, на мобильных — компактные карточки.
  */
-export function ApplicationsTable({ items, sort, order, onSort }: ApplicationsTableProps) {
+export function ApplicationsTable({
+  items,
+  sort,
+  order,
+  onSort,
+  searchTerms = EMPTY_TERMS,
+  searchSnippets = EMPTY_SNIPPETS,
+}: ApplicationsTableProps) {
   const navigate = useNavigate()
   const data = useMemo(() => items, [items])
+  const columns = useMemo(
+    () => createColumns(searchTerms, searchSnippets),
+    [searchTerms, searchSnippets],
+  )
   const table = useReactTable({
     data,
     columns,
@@ -250,6 +279,7 @@ export function ApplicationsTable({ items, sort, order, onSort }: ApplicationsTa
             application.nextActionAt !== null &&
             application.nextActionAt < today
           const salary = formatSalary(application.salaryMin, application.salaryMax, application.currency)
+          const snippet = searchSnippets[application.id]
           return (
             <li key={application.id}>
               <Link
@@ -258,14 +288,23 @@ export function ApplicationsTable({ items, sort, order, onSort }: ApplicationsTa
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900">{application.company}</p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500">{application.position}</p>
+                    <p className="truncate text-sm font-semibold text-slate-900">
+                      <HighlightedText text={application.company} terms={searchTerms} />
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-slate-500">
+                      <HighlightedText text={application.position} terms={searchTerms} />
+                    </p>
                   </div>
                   <StatusBadge status={application.status} size="sm" className="shrink-0" />
                 </div>
+                {snippet && <NotesSnippet text={snippet} terms={searchTerms} className="mt-1.5 line-clamp-2" />}
                 <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                  {salary !== '—' && <span className="tabular-nums text-slate-700">{salary}</span>}
-                  {application.source !== '' && <span>{application.source}</span>}
+                  {salary !== '—' && <span className="text-slate-700 tabular-nums">{salary}</span>}
+                  {application.source !== '' && (
+                    <span>
+                      <HighlightedText text={application.source} terms={searchTerms} />
+                    </span>
+                  )}
                   {application.nextActionAt !== null && (
                     <span
                       className={cx(

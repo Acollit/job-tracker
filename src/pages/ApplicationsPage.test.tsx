@@ -99,6 +99,72 @@ describe('Страница «Отклики»', () => {
     expect((await screen.findAllByText('Альфа')).length).toBeGreaterThan(0)
   })
 
+  it('ищет по заметкам через FTS-контракт: релевантность, сниппет и подсветка', async () => {
+    setLoggedIn()
+    seedBackend([
+      {
+        company: 'Альфа Код',
+        position: 'Frontend-разработчик',
+        status: 'applied',
+        notes: 'Созвон в четверг, обсудить условия',
+      },
+      {
+        company: 'Бета Софт',
+        position: 'Frontend-разработчик',
+        status: 'found',
+        notes: 'Напомнить про React и TypeScript перед созвоном',
+      },
+      {
+        company: 'React Labs',
+        position: 'Frontend-разработчик',
+        status: 'found',
+        stack: ['React', 'TypeScript'],
+      },
+    ])
+    const user = userEvent.setup()
+    const { router } = renderApp(['/applications'])
+
+    await screen.findAllByText('Альфа Код')
+    expect(screen.queryByRole('button', { name: 'По релевантности' })).not.toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Поиск по откликам'), 'react')
+    await waitFor(
+      () => expect(new URLSearchParams(router.state.location.search).get('q')).toBe('react'),
+      { timeout: 2500 },
+    )
+    await waitFor(() => expect(screen.queryByText('Альфа Код')).not.toBeInTheDocument())
+
+    const url = new URLSearchParams(router.state.location.search)
+    expect(url.get('q')).toBe('react')
+    expect(url.get('sort')).toBeNull()
+    expect(screen.getByRole('button', { name: 'По релевантности' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Совпадение в компании выше совпадения в заметках; сниппет и <mark> видны в таблице и мобильных карточках.
+    const table = screen.getByRole('table')
+    const rows = screen.getAllByRole('row').slice(1)
+    expect(rows[0]).toHaveTextContent('React Labs')
+    expect(rows[1]).toHaveTextContent('Бета Софт')
+    expect(screen.getAllByText(/Напомнить про/).length).toBeGreaterThan(0)
+    expect(table.querySelectorAll('mark').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('React', { selector: 'mark' }).length).toBeGreaterThan(0)
+    expect(screen.getByText(/Поиск идёт по словам и их началу/)).toBeInTheDocument()
+
+    // Явная сортировка по компании сохраняется в URL и снимает релевантность.
+    await user.click(screen.getByRole('button', { name: /Компания и должность/ }))
+    expect(new URLSearchParams(router.state.location.search).get('sort')).toBe('company')
+    expect(screen.getByRole('button', { name: 'По релевантности' })).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(screen.getByRole('button', { name: 'По релевантности' }))
+    expect(new URLSearchParams(router.state.location.search).get('q')).toBe('react')
+    expect(new URLSearchParams(router.state.location.search).get('sort')).toBeNull()
+    expect(new URLSearchParams(router.state.location.search).get('order')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Очистить поиск' }))
+    expect(router.state.location.search).toBe('')
+    expect(screen.queryByRole('button', { name: 'По релевантности' })).not.toBeInTheDocument()
+    expect((await screen.findAllByText('Альфа Код')).length).toBeGreaterThan(0)
+  })
+
   it('сортирует по клику на заголовок колонки и переключает направление', async () => {
     setLoggedIn()
     seedFour()

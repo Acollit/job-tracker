@@ -6,7 +6,7 @@ final class ApplicationRepository
 {
     public const ACTIVE_STATUSES = ['found', 'applied', 'test', 'screening', 'interview'];
     public const APPLIED_PLUS_STATUSES = ['applied', 'test', 'screening', 'interview', 'offer'];
-    private const SORT_FIELDS = ['updatedAt', 'createdAt', 'company', 'position', 'status', 'nextActionAt', 'appliedAt', 'salaryMin', 'salaryMax'];
+    private const SORT_FIELDS = ['relevance', 'updatedAt', 'createdAt', 'company', 'position', 'status', 'nextActionAt', 'appliedAt', 'salaryMin', 'salaryMax'];
     private const DEFAULT_ASC_SORTS = ['company', 'position', 'nextActionAt', 'appliedAt'];
 
     public function __construct(private PDO $pdo)
@@ -66,10 +66,12 @@ final class ApplicationRepository
         $sourceList = array_keys($sources);
         sort($sourceList, SORT_NATURAL | SORT_FLAG_CASE);
 
-        $search = isset($query['q']) && is_string($query['q']) ? mb_strtolower(trim($query['q'])) : '';
+        $search = isset($query['q']) && is_string($query['q']) ? trim($query['q']) : '';
         if (mb_strlen($search) > 100) {
             $search = mb_substr($search, 0, 100);
         }
+        $searchTerms = $search !== '' ? self::searchTerms($search) : [];
+        $searchMatches = $search !== '' ? $this->searchMatches($userId, $searchTerms) : [];
 
         $statusFilter = [];
         $rawStatus = $query['status'] ?? '';
@@ -86,7 +88,7 @@ final class ApplicationRepository
 
         $filtered = [];
         foreach ($all as $application) {
-            if ($search !== '' && !$this->matchesSearch($application, $search)) {
+            if ($search !== '' && !isset($searchMatches[$application['id']])) {
                 continue;
             }
             if ($statusFilter !== [] && !isset($statusFilter[$application['status']])) {
@@ -100,13 +102,21 @@ final class ApplicationRepository
 
         $sort = isset($query['sort']) && is_string($query['sort']) && in_array($query['sort'], self::SORT_FIELDS, true)
             ? $query['sort']
-            : 'updatedAt';
+            : ($search !== '' ? 'relevance' : 'updatedAt');
+        if ($sort === 'relevance' && $search === '') {
+            $sort = 'updatedAt';
+        }
         $order = isset($query['order']) && is_string($query['order']) ? strtolower($query['order']) : '';
         if (!in_array($order, ['asc', 'desc'], true)) {
             $order = in_array($sort, self::DEFAULT_ASC_SORTS, true) ? 'asc' : 'desc';
         }
 
-        usort($filtered, fn (array $a, array $b): int => $this->compare($a, $b, $sort, $order));
+        if ($sort === 'relevance') {
+            // bm25 в SQLite тем меньше, чем выше совпадение; при order=desc лучшие идут первыми.
+            usort($filtered, fn (array $a, array $b): int => $this->compareRelevance($a, $b, $searchMatches, $order));
+        } else {
+            usort($filtered, fn (array $a, array $b): int => $this->compare($a, $b, $sort, $order));
+        }
 
         $total = count($filtered);
         $perPageRaw = $query['perPage'] ?? $query['per_page'] ?? 20;
@@ -118,7 +128,7 @@ final class ApplicationRepository
 
         $items = array_slice($filtered, ($page - 1) * $perPage, $perPage);
 
-        return [
+        $result = [
             'items' => $items,
             'total' => $total,
             'page' => $page,
@@ -126,6 +136,22 @@ final class ApplicationRepository
             'pages' => $pages,
             'facets' => ['sources' => $sourceList],
         ];
+
+        if ($search !== '') {
+            $snippets = [];
+            foreach ($items as $application) {
+                $match = $searchMatches[$application['id']] ?? null;
+                if (is_array($match) && $match['notesSnippet'] !== null) {
+                    $snippets[(string) $application['id']] = $match['notesSnippet'];
+                }
+            }
+            $result['search'] = [
+                'terms' => $searchTerms,
+                'snippets' => (object) $snippets,
+            ];
+        }
+
+        return $result;
     }
 
     /**
@@ -467,27 +493,83 @@ final class ApplicationRepository
     }
 
     /**
-     * @param array<string, mixed> $application
+     * Токены запроса в нижнем регистре: FTS5 ищет слова и их начало, а не произвольные подстроки.
+     *
+     * @return list<string>
      */
-    private function matchesSearch(array $application, string $search): bool
+    private static function searchTerms(string $search): array
     {
-        $haystack = mb_strtolower(implode(' ', [
-            $application['company'],
-            $application['position'],
-            $application['source'],
-            $application['location'],
-            $application['notes'],
-            $application['contacts'],
-            implode(' ', $application['stack']),
-        ]));
-        $terms = preg_split('/\s+/u', $search, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-        foreach ($terms as $term) {
-            if (mb_strpos($haystack, $term) === false) {
-                return false;
+        preg_match_all('/[\p{L}\p{N}]+/u', mb_strtolower($search), $matches);
+        $terms = [];
+        foreach ($matches[0] ?? [] as $token) {
+            if (!isset($terms[$token])) {
+                $terms[$token] = true;
             }
         }
 
-        return true;
+        return array_keys($terms);
+    }
+
+    /**
+     * @param list<string> $terms
+     * @return array<int, array{relevance: float, notesSnippet: string|null}>
+     */
+    private function searchMatches(int $userId, array $terms): array
+    {
+        if ($terms === []) {
+            return [];
+        }
+
+        // Каждый токен заключён в кавычки и получает префиксный поиск; кавычки внутри невозможны,
+        // потому что searchTerms оставляет только буквы и цифры. Несколько слов ищутся по AND.
+        $match = implode(' AND ', array_map(static fn (string $term): string => '"' . $term . '"*', $terms));
+        $statement = $this->pdo->prepare(<<<'SQL'
+            SELECT a.id,
+                   bm25(applications_fts, 10.0, 8.0, 2.0, 3.0, 3.0, 1.0, 4.0) AS relevance,
+                   snippet(applications_fts, 6, char(1), char(2), '…', 16) AS notes_snippet
+            FROM applications_fts
+            JOIN applications a ON a.id = applications_fts.rowid
+            WHERE applications_fts MATCH ? AND a.user_id = ?
+            ORDER BY relevance ASC, a.updated_at DESC, a.id DESC
+            SQL);
+        $statement->execute([$match, $userId]);
+
+        $matches = [];
+        foreach ($statement->fetchAll() as $row) {
+            $snippet = (string) $row['notes_snippet'];
+            $matches[(int) $row['id']] = [
+                'relevance' => (float) $row['relevance'],
+                // Маркеры char(1)/char(2) есть только тогда, когда совпадение попало в заметки.
+                'notesSnippet' => str_contains($snippet, "\x01")
+                    ? trim(str_replace(["\x01", "\x02"], '', $snippet))
+                    : null,
+            ];
+        }
+
+        return $matches;
+    }
+
+    /**
+     * @param array<string, mixed> $a
+     * @param array<string, mixed> $b
+     * @param array<int, array{relevance: float, notesSnippet: string|null}> $matches
+     */
+    private function compareRelevance(array $a, array $b, array $matches, string $order): int
+    {
+        $ra = $matches[$a['id']]['relevance'] ?? 0.0;
+        $rb = $matches[$b['id']]['relevance'] ?? 0.0;
+        if ($ra !== $rb) {
+            $cmp = $ra <=> $rb;
+
+            return $order === 'asc' ? -$cmp : $cmp;
+        }
+
+        $time = strcmp((string) $b['updatedAt'], (string) $a['updatedAt']);
+        if ($time !== 0) {
+            return $time;
+        }
+
+        return $b['id'] <=> $a['id'];
     }
 
     /**

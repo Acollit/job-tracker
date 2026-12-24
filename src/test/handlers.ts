@@ -9,7 +9,7 @@ import type {
   Status,
   User,
 } from '../types'
-import { STATUSES } from '../types'
+import { SORT_FIELDS, STATUSES } from '../types'
 import { ACTIVE_STATUSES, APPLIED_PLUS_STATUSES, canTransition, STATUS_META } from '../lib/statuses'
 import { inferVacancySource } from '../lib/vacancyUrl'
 
@@ -338,6 +338,68 @@ const PAYLOAD_FIELDS: Array<keyof ApplicationPayload> = [
   'nextActionNote',
 ]
 
+function searchTokens(value: string): string[] {
+  return [...new Set(value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+}
+
+function fieldTokens(value: string): string[] {
+  return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+}
+
+function matchesSearchTerms(item: Application, terms: string[]): boolean {
+  if (terms.length === 0) return false
+  const tokens = [
+    item.company,
+    item.position,
+    item.source,
+    item.location,
+    item.contacts,
+    item.notes,
+    ...item.stack,
+  ].flatMap(fieldTokens)
+  return terms.every((term) => tokens.some((token) => token.startsWith(term)))
+}
+
+function notesMatchTerms(item: Application, terms: string[]): boolean {
+  const tokens = fieldTokens(item.notes)
+  return terms.some((term) => tokens.some((token) => token.startsWith(term)))
+}
+
+function notesSnippet(notes: string, terms: string[]): string {
+  const text = notes.replace(/\s+/g, ' ').trim()
+  if (text.length <= 140) return text
+  const lower = text.toLowerCase()
+  let index = -1
+  for (const term of terms) {
+    const found = lower.indexOf(term)
+    if (found !== -1 && (index === -1 || found < index)) index = found
+  }
+  const start = Math.max(0, (index === -1 ? 0 : index) - 40)
+  const end = Math.min(text.length, start + 140)
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+}
+
+function relevanceScore(item: Application, terms: string[]): number {
+  const weighted: Array<[string, number]> = [
+    [item.company, 10],
+    [item.position, 8],
+    [item.source, 2],
+    [item.stack.join(' '), 3],
+    [item.location, 3],
+    [item.contacts, 1],
+    [item.notes, 4],
+  ]
+  let score = 0
+  for (const term of terms) {
+    for (const [text, weight] of weighted) {
+      for (const token of fieldTokens(text)) {
+        if (token.startsWith(term)) score += weight
+      }
+    }
+  }
+  return score
+}
+
 function validatePayload(body: Record<string, unknown>): Record<string, string> {
   const fields: Record<string, string> = {}
   if (typeof body.company !== 'string' || body.company.trim() === '') fields.company = 'Укажите компанию'
@@ -360,11 +422,16 @@ export const handlers = [
     if (unauthorized) return unauthorized
 
     if (route === 'applications') {
-      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      const rawQ = (url.searchParams.get('q') ?? '').trim()
+      const terms = searchTokens(rawQ)
+      const q = rawQ.toLowerCase()
+      const rawSort = url.searchParams.get('sort') ?? ''
+      const knownSorts: string[] = [...SORT_FIELDS]
+      let sort = knownSorts.includes(rawSort) ? rawSort : q !== '' ? 'relevance' : 'updatedAt'
+      if (sort === 'relevance' && q === '') sort = 'updatedAt'
+      const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc'
       const status = url.searchParams.get('status') ?? ''
       const source = url.searchParams.get('source') ?? ''
-      const sort = url.searchParams.get('sort') ?? 'updatedAt'
-      const order = url.searchParams.get('order') === 'asc' ? 'asc' : 'desc'
       const page = Math.max(1, Number(url.searchParams.get('page') ?? '1') || 1)
       const perPage = Math.min(200, Math.max(1, Number(url.searchParams.get('perPage') ?? '10') || 10))
 
@@ -377,19 +444,33 @@ export const handlers = [
       let items = backend.items.filter((item) => {
         if (status !== '' && item.status !== status) return false
         if (source !== '' && item.source !== source) return false
-        if (q !== '') {
-          const haystack = [item.company, item.position, item.notes, item.source, item.location, ...item.stack]
-            .join(' ')
-            .toLowerCase()
-          if (!haystack.includes(q)) return false
-        }
+        if (q !== '' && !matchesSearchTerms(item, terms)) return false
         return true
       })
-      items = sortApplications(items, sort, order) as ApplicationWithHistory[]
+      if (sort === 'relevance') {
+        items = items
+          .map((item) => ({ item, score: relevanceScore(item, terms) }))
+          .sort((left, right) => {
+            if (left.score !== right.score) return (left.score - right.score) * (order === 'asc' ? 1 : -1)
+            const updated = right.item.updatedAt.localeCompare(left.item.updatedAt)
+            return updated !== 0 ? updated : right.item.id - left.item.id
+          })
+          .map(({ item }) => item)
+      } else {
+        items = sortApplications(items, sort, order) as ApplicationWithHistory[]
+      }
       const total = items.length
       const pages = Math.max(1, Math.ceil(total / perPage))
       const safePage = Math.min(page, pages)
       const paged = items.slice((safePage - 1) * perPage, safePage * perPage)
+      const snippets: Record<string, string> = {}
+      if (q !== '') {
+        for (const item of paged) {
+          if (terms.length > 0 && notesMatchTerms(item, terms)) {
+            snippets[String(item.id)] = notesSnippet(item.notes, terms)
+          }
+        }
+      }
 
       return ok({
         items: paged.map(({ history: _history, ...application }) => application),
@@ -398,6 +479,7 @@ export const handlers = [
         perPage,
         pages,
         facets,
+        ...(q !== '' ? { search: { terms, snippets } } : {}),
       })
     }
 

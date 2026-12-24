@@ -432,6 +432,169 @@ test('список: поиск, фильтры, сортировка, пагин
     T::same($bogus->body['perPage'], 200, 'perPage ограничен сверху');
 });
 
+test('полнотекстовый поиск FTS5: релевантность, сниппеты заметок, префиксы и синхронизация', static function (): void {
+    $client = client();
+    $client->register();
+
+    $companyMatch = $client->createApplication([
+        'company' => 'React Labs',
+        'position' => 'Frontend-разработчик',
+        'notes' => 'Короткая заметка без ключевого слова',
+        'stack' => [],
+    ]);
+    $notesMatch = $client->createApplication([
+        'company' => 'Бета Софт',
+        'position' => 'Frontend-разработчик',
+        'notes' => 'В заметке: React и TypeScript, вопрос про виртуализацию списков',
+        'stack' => [],
+    ]);
+    $longNotes = $client->createApplication([
+        'company' => 'Гамма',
+        'position' => 'Backend-разработчик',
+        'notes' => 'Собеседование в четверг, спросить про TypeScript и React, а также про опыт поддержки высоконагруженных сервисов и очередей',
+        'stack' => [],
+    ]);
+
+    $byRelevance = $client->request('GET', 'applications', ['q' => 'react']);
+    T::status($byRelevance, 200, 'Поиск по заметкам через FTS5');
+    T::same(array_column($byRelevance->body['items'], 'company'), ['React Labs', 'Бета Софт', 'Гамма'], 'По умолчанию при поиске сортировка по релевантности: компания выше заметок');
+    T::same($byRelevance->body['search']['terms'], ['react'], 'Токены поиска в ответе');
+
+    $snippets = (array) $byRelevance->body['search']['snippets'];
+    T::true(!isset($snippets[$companyMatch['id']]) && !isset($snippets[(string) $companyMatch['id']]), 'Сниппет заметок не добавляется, если совпадение только в компании');
+    T::true(isset($snippets[$notesMatch['id']]) || isset($snippets[(string) $notesMatch['id']]), 'Сниппет заметок для совпадения в заметках');
+    $snippet = (string) ($snippets[$notesMatch['id']] ?? ($snippets[(string) $notesMatch['id']] ?? ''));
+    T::true(str_contains($snippet, 'React') && str_contains($snippet, 'TypeScript'), 'Сниппет содержит контекст совпадения');
+    T::true(!str_contains($snippet, "\x01") && !str_contains($snippet, "\x02"), 'Служебные маркеры сниппета вырезаны');
+
+    $byUpdated = $client->request('GET', 'applications', ['q' => 'react', 'sort' => 'updatedAt']);
+    T::same(array_column($byUpdated->body['items'], 'company'), ['Гамма', 'Бета Софт', 'React Labs'], 'Явная сортировка по дате доступна поверх поиска');
+    $byUpdatedSnippets = (array) $byUpdated->body['search']['snippets'];
+    T::true(!isset($byUpdatedSnippets[$companyMatch['id']]), 'Сниппеты считаются только для записей текущей страницы');
+
+    $prefix = $client->request('GET', 'applications', ['q' => 'релок']);
+    T::same($prefix->body['total'], 0, 'Префикс ищется по началу слова');
+    $prefixExisting = $client->request('GET', 'applications', ['q' => 'виртуал']);
+    T::same(array_column($prefixExisting->body['items'], 'company'), ['Бета Софт'], 'Префикс слова в заметке находит отклик');
+    $multi = $client->request('GET', 'applications', ['q' => 'react виртуал']);
+    T::same(array_column($multi->body['items'], 'company'), ['Бета Софт'], 'Несколько слов ищутся по AND');
+    $russianCase = $client->request('GET', 'applications', ['q' => 'ЧЕТВЕРГ']);
+    T::same(array_column($russianCase->body['items'], 'company'), ['Гамма'], 'Русский регистр не важен');
+
+    $syntax = $client->request('GET', 'applications', ['q' => 'React" OR "1']);
+    T::status($syntax, 200, 'Символы FTS-синтаксиса в запросе не ломают поиск');
+    T::same($syntax->body['total'], 0, 'Спецсимволы считаются обычными разделителями, а не операторами');
+    $punctuation = $client->request('GET', 'applications', ['q' => '!!!']);
+    T::status($punctuation, 200, 'Запрос без слов не ломает поиск');
+    T::same($punctuation->body['total'], 0, 'Запрос без букв и цифр ничего не находит');
+    T::same($punctuation->body['search']['terms'], [], 'У запроса без слов нет токенов');
+
+    $updated = $client->request('PATCH', 'applications/' . $notesMatch['id'], [], ['notes' => 'Обновлённая заметка про оффер и релокацию']);
+    T::status($updated, 200, 'Обновление заметки');
+    $oldTerm = $client->request('GET', 'applications', ['q' => 'виртуал']);
+    T::same($oldTerm->body['total'], 0, 'После обновления старый текст удалён из FTS-индекса');
+    $newTerm = $client->request('GET', 'applications', ['q' => 'релокац']);
+    T::same(array_column($newTerm->body['items'], 'company'), ['Бета Софт'], 'После обновления новый текст найден по префиксу');
+    $newTermSnippets = (array) $newTerm->body['search']['snippets'];
+    T::true(isset($newTermSnippets[$notesMatch['id']]), 'Сниппет обновлённой заметки возвращается');
+
+    $deleted = $client->request('DELETE', 'applications/' . $longNotes['id']);
+    T::status($deleted, 204, 'Удаление отклика');
+    T::same($client->request('GET', 'applications', ['q' => 'четверг'])->body['total'], 0, 'После удаления запись исчезает из FTS-индекса');
+
+    $other = client();
+    $other->register('other@example.com');
+    $foreign = $other->request('GET', 'applications', ['q' => 'релокац']);
+    T::same($foreign->body['total'], 0, 'FTS-поиск не показывает чужие отклики');
+    T::same($foreign->body['search']['terms'], ['релокац'], 'Метаданные поиска возвращаются и при пустом результате');
+
+    $imported = $client->request('POST', 'import', [], ['applications' => [[
+        'company' => 'Импортная Компания',
+        'position' => 'Frontend-разработчик',
+        'status' => 'found',
+        'notes' => 'Импортированная заметка про доступность',
+    ]]]);
+    T::status($imported, 201, 'Импорт отклика');
+    T::same(array_column($client->request('GET', 'applications', ['q' => 'доступность'])->body['items'], 'company'), ['Импортная Компания'], 'Импортированные записи попадают в FTS-индекс');
+});
+
+test('миграция схемы v1 → v2: FTS-таблица, триггеры и переиндексация существующих откликов', static function (): void {
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            is_demo INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE applications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            company TEXT NOT NULL,
+            position TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'found',
+            source TEXT NOT NULL DEFAULT '',
+            vacancy_url TEXT NOT NULL DEFAULT '',
+            salary_min INTEGER,
+            salary_max INTEGER,
+            currency TEXT NOT NULL DEFAULT 'RUB',
+            stack TEXT NOT NULL DEFAULT '[]',
+            location TEXT NOT NULL DEFAULT '',
+            contacts TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            applied_at TEXT,
+            next_action_at TEXT,
+            next_action_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE status_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+            from_status TEXT,
+            to_status TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            changed_at TEXT NOT NULL
+        );
+        CREATE TABLE rate_limits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action TEXT NOT NULL,
+            rate_key TEXT NOT NULL,
+            attempted_at TEXT NOT NULL
+        );
+        INSERT INTO users (id, email, password_hash, name, is_demo, created_at)
+        VALUES (1, 'legacy@example.com', 'hash', 'Старый пользователь', 0, '2026-01-01T00:00:00+00:00');
+        INSERT INTO applications (user_id, company, position, notes, created_at, updated_at)
+        VALUES (1, 'Старая Компания', 'Frontend-разработчик', 'Старая заметка про миграцию и собеседование', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+        PRAGMA user_version = 1;
+        SQL);
+
+    T::same((int) $pdo->query('PRAGMA user_version')->fetchColumn(), 1, 'Исходная схема v1');
+    Database::migrate($pdo);
+    T::same((int) $pdo->query('PRAGMA user_version')->fetchColumn(), Database::SCHEMA_VERSION, 'После миграции версия схемы v2');
+    T::same(Database::SCHEMA_VERSION, 2, 'Версия схемы с FTS5');
+
+    $triggers = $pdo->query("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'applications_fts_%' ORDER BY name")->fetchAll(PDO::FETCH_COLUMN);
+    T::same($triggers, ['applications_fts_ad', 'applications_fts_ai', 'applications_fts_au'], 'Триггеры синхронизации FTS созданы');
+
+    $repository = new ApplicationRepository($pdo);
+    $found = $repository->list(1, ['q' => 'миграц']);
+    T::same($found['total'], 1, 'Существующий отклик переиндексирован при миграции');
+    T::same($found['items'][0]['company'], 'Старая Компания', 'Переиндексированная запись находится');
+    $foundSnippets = (array) $found['search']['snippets'];
+    T::true(isset($foundSnippets[1]) && str_contains((string) $foundSnippets[1], 'миграцию'), 'После миграции возвращается сниппет заметки');
+
+    $pdo->exec("UPDATE applications SET notes = 'Новая заметка про оффер' WHERE id = 1");
+    T::same($repository->list(1, ['q' => 'миграц'])['total'], 0, 'Триггер обновления чистит старый текст после миграции');
+    T::same($repository->list(1, ['q' => 'оффер'])['total'], 1, 'Триггер обновления индексирует новый текст после миграции');
+    $pdo->exec('DELETE FROM applications WHERE id = 1');
+    T::same($repository->list(1, ['q' => 'оффер'])['total'], 0, 'Триггер удаления чистит индекс после миграции');
+    $pdo->exec("INSERT INTO applications_fts(applications_fts) VALUES('integrity-check')");
+    T::ok();
+});
+
 // ---------------------------------------------------------------------------
 // Демо, дашборд, экспорт и импорт
 // ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ export const CURRENCIES = ['RUB', 'USD', 'EUR', 'KZT', 'BYN'] as const
 export type Currency = (typeof CURRENCIES)[number]
 
 export const SORT_FIELDS = [
+  'relevance',
   'updatedAt',
   'createdAt',
   'company',
@@ -99,6 +100,11 @@ export interface PaginatedApplications {
   pages: number
   facets: {
     sources: string[]
+  }
+  /** Присутствует только при активном поиске: токены для подсветки и сниппеты заметок по id отклика. */
+  search?: {
+    terms: string[]
+    snippets: Record<string, string>
   }
 }
 
