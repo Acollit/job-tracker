@@ -183,6 +183,42 @@ export interface Dashboard {
   recent: Application[]
 }
 
+export interface HhVacancy {
+  id: string
+  name: string
+  company: string
+  url: string
+  area: string
+  salaryFrom: number | null
+  salaryTo: number | null
+  currency: Currency | null
+  gross: boolean | null
+  experience: string
+  employment: string
+  workFormat: string
+  publishedAt: string
+  snippetRequirement: string
+  snippetResponsibility: string
+  trackedApplicationId: number | null
+}
+
+export interface HhVacanciesQuery {
+  text: string
+  area?: string
+  salary?: number
+  onlyWithSalary?: boolean
+  experience?: string
+  page?: number
+}
+
+export interface HhVacanciesResult {
+  items: HhVacancy[]
+  found: number
+  page: number
+  perPage: number
+  pages: number
+}
+
 export interface VacancyPreview {
   url: string
   source: string

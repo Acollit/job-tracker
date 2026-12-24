@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
 import {
+  Briefcase,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -8,6 +9,7 @@ import {
   PlusCircle,
   Settings,
   Sparkles,
+  type LucideIcon,
 } from 'lucide-react'
 import { useLogoutMutation } from '../../services/api'
 import { useToast } from '../../app/hooks'
@@ -18,13 +20,22 @@ import { BrandLink } from './Brand'
 import { PageLoader } from '../ui/Skeleton'
 import { buttonClasses } from '../ui/buttonStyles'
 
-const navItems = [
+interface NavItem {
+  to: string
+  label: string
+  mobileLabel?: string
+  icon: LucideIcon
+  end: boolean
+}
+
+const navItems: NavItem[] = [
   { to: '/', label: 'Дашборд', icon: LayoutDashboard, end: true },
   { to: '/applications', label: 'Отклики', icon: ListChecks, end: false },
+  { to: '/vacancies', label: 'Вакансии hh.ru', mobileLabel: 'hh.ru', icon: Briefcase, end: false },
   { to: '/settings', label: 'Настройки', icon: Settings, end: false },
 ]
 
-function DesktopNavLink({ item }: { item: (typeof navItems)[number] }) {
+function DesktopNavLink({ item }: { item: NavItem }) {
   const Icon = item.icon
   return (
     <NavLink
@@ -43,7 +54,7 @@ function DesktopNavLink({ item }: { item: (typeof navItems)[number] }) {
   )
 }
 
-function MobileTab({ item }: { item: (typeof navItems)[number] }) {
+function MobileTab({ item }: { item: NavItem }) {
   const Icon = item.icon
   return (
     <NavLink
@@ -51,13 +62,13 @@ function MobileTab({ item }: { item: (typeof navItems)[number] }) {
       end={item.end}
       className={({ isActive }) =>
         cx(
-          'flex flex-col items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors',
+          'flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors',
           isActive ? 'text-indigo-700' : 'text-slate-500 hover:text-slate-800',
         )
       }
     >
       <Icon className="size-5" aria-hidden="true" />
-      {item.label}
+      {item.mobileLabel ?? item.label}
     </NavLink>
   )
 }
@@ -93,14 +104,14 @@ export function AppLayout() {
             <BrandLink />
           </NavLink>
 
-          <nav aria-label="Основная навигация" className="ml-4 hidden items-center gap-1 md:flex">
+          <nav aria-label="Основная навигация" className="ml-4 hidden items-center gap-1 lg:flex">
             {navItems.map((item) => (
               <DesktopNavLink key={item.to} item={item} />
             ))}
           </nav>
 
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            <div className="hidden sm:block">
+            <div className="hidden lg:block">
               <NavLink to="/applications/new" className={buttonClasses({ size: 'sm' })}>
                 <Plus className="size-4" aria-hidden="true" />
                 Добавить отклик
@@ -159,9 +170,9 @@ export function AppLayout() {
 
       <nav
         aria-label="Мобильная навигация"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 items-center px-3 py-1.5">
+        <div className="mx-auto grid max-w-lg grid-cols-5 items-center px-2.5 py-1.5">
           <MobileTab item={navItems[0]} />
           <MobileTab item={navItems[1]} />
           <NavLink
@@ -181,6 +192,7 @@ export function AppLayout() {
             Добавить
           </NavLink>
           <MobileTab item={navItems[2]} />
+          <MobileTab item={navItems[3]} />
         </div>
       </nav>
     </div>

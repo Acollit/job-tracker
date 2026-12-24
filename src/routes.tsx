@@ -12,6 +12,7 @@ const ApplicationsPage = lazy(() => import('./pages/ApplicationsPage'))
 const ApplicationNewPage = lazy(() => import('./pages/ApplicationNewPage'))
 const ApplicationDetailPage = lazy(() => import('./pages/ApplicationDetailPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const VacanciesPage = lazy(() => import('./pages/VacanciesPage'))
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const RegisterPage = lazy(() => import('./pages/RegisterPage'))
 
@@ -38,6 +39,7 @@ export const routes: RouteObject[] = [
           { path: 'applications', element: <ApplicationsPage /> },
           { path: 'applications/new', element: <ApplicationNewPage /> },
           { path: 'applications/:id', element: <ApplicationDetailPage /> },
+          { path: 'vacancies', element: <VacanciesPage /> },
           { path: 'settings', element: <SettingsPage /> },
           { path: '*', element: <NotFoundPage /> },
         ],

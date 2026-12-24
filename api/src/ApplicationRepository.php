@@ -337,6 +337,37 @@ final class ApplicationRepository
     }
 
     /**
+     * Ищет уже сохранённые отклики пользователя по ссылкам на вакансии.
+     * Нужно поиску hh.ru, чтобы помечать вакансии, которые уже есть в трекере.
+     *
+     * @param list<string> $urls
+     * @return array<string, int> ссылка на вакансию => id отклика
+     */
+    public function trackedByVacancyUrls(int $userId, array $urls): array
+    {
+        $urls = array_values(array_unique(array_filter($urls, static fn (mixed $url): bool => is_string($url) && $url !== '')));
+        if ($urls === []) {
+            return [];
+        }
+        $urls = array_slice($urls, 0, 100);
+        $placeholders = implode(', ', array_fill(0, count($urls), '?'));
+        $statement = $this->pdo->prepare(
+            "SELECT id, vacancy_url FROM applications WHERE user_id = ? AND vacancy_url IN ({$placeholders}) ORDER BY id ASC"
+        );
+        $statement->execute(array_merge([$userId], $urls));
+
+        $tracked = [];
+        foreach ($statement->fetchAll() as $row) {
+            $url = (string) $row['vacancy_url'];
+            if (!isset($tracked[$url])) {
+                $tracked[$url] = (int) $row['id'];
+            }
+        }
+
+        return $tracked;
+    }
+
+    /**
      * @param array<string, mixed> $input
      */
     public function import(int $userId, array $input): int

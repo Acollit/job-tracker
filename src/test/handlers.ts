@@ -6,12 +6,14 @@ import type {
   Dashboard,
   DashboardSource,
   FunnelStage,
+  HhVacancy,
   Status,
   User,
 } from '../types'
 import { SORT_FIELDS, STATUSES } from '../types'
 import { ACTIVE_STATUSES, APPLIED_PLUS_STATUSES, canTransition, STATUS_META } from '../lib/statuses'
 import { inferVacancySource } from '../lib/vacancyUrl'
+import { HH_TEST_AREA_IDS, HH_TEST_EXPERIENCE_CODES, HH_TEST_VACANCIES } from './hhFixtures'
 
 /**
  * In-memory фейковый backend для компонентных тестов: повторяет контракт PHP API
@@ -41,6 +43,10 @@ interface FakeBackendState {
   nextId: number
   nextHistoryId: number
   demoSeed: ApplicationWithHistory[] | null
+  /** Дополнительные вакансии для проверки пагинации и особых случаев поиска hh.ru. */
+  hhExtraVacancies: HhVacancy[]
+  /** Принудительная ошибка прокси hh.ru для тестов недоступности и отсутствия настройки. */
+  hhForcedError: { status: number; code: string; message: string; fields?: Record<string, string> } | null
 }
 
 const nowIso = () => new Date().toISOString()
@@ -111,6 +117,8 @@ export const backend: FakeBackendState = {
   nextId: 1,
   nextHistoryId: 1,
   demoSeed: null,
+  hhExtraVacancies: [],
+  hhForcedError: null,
 }
 
 function clone<T>(value: T): T {
@@ -125,6 +133,8 @@ export function resetBackend(): void {
   backend.nextId = 1
   backend.nextHistoryId = 1
   backend.demoSeed = null
+  backend.hhExtraVacancies = []
+  backend.hhForcedError = null
 }
 
 /** Наполняет «базу» записями и запоминает их как демо-набор для сброса. */
@@ -420,6 +430,85 @@ export const handlers = [
 
     const unauthorized = requireAuth()
     if (unauthorized) return unauthorized
+
+    if (route === 'hh/vacancies') {
+      if (backend.hhForcedError) {
+        return fail(
+          backend.hhForcedError.status,
+          backend.hhForcedError.code,
+          backend.hhForcedError.message,
+          backend.hhForcedError.fields,
+        )
+      }
+      const text = (url.searchParams.get('text') ?? '').replace(/\s+/g, ' ').trim()
+      const area = (url.searchParams.get('area') ?? '').trim()
+      const rawSalary = (url.searchParams.get('salary') ?? '').trim()
+      const experience = (url.searchParams.get('experience') ?? '').trim()
+      const rawOnlyWithSalary = (url.searchParams.get('onlyWithSalary') ?? '').trim().toLowerCase()
+      const rawPage = (url.searchParams.get('page') ?? '').trim()
+      const fields: Record<string, string> = {}
+
+      if (text.length < 2) fields.text = 'Введите минимум 2 символа'
+      else if (text.length > 100) fields.text = 'Не более 100 символов'
+      if (area !== '' && !/^\d{1,6}$/.test(area)) fields.area = 'Укажите числовой id региона hh.ru'
+
+      let salary: number | null = null
+      if (rawSalary !== '') {
+        if (!/^\d{1,8}$/.test(rawSalary) || Number(rawSalary) < 1 || Number(rawSalary) > 10_000_000) {
+          fields.salary = 'Укажите сумму от 1 до 10 000 000 ₽'
+        } else {
+          salary = Number(rawSalary)
+        }
+      }
+
+      if (experience !== '' && !Object.values(HH_TEST_EXPERIENCE_CODES).includes(experience)) {
+        fields.experience = 'Неизвестный опыт работы'
+      }
+
+      let onlyWithSalary = false
+      if (rawOnlyWithSalary !== '') {
+        if (rawOnlyWithSalary === 'true' || rawOnlyWithSalary === '1') onlyWithSalary = true
+        else if (rawOnlyWithSalary !== 'false' && rawOnlyWithSalary !== '0') {
+          fields.onlyWithSalary = 'Ожидается true или false'
+        }
+      }
+
+      let page = 1
+      if (rawPage !== '') {
+        if (!/^\d{1,3}$/.test(rawPage) || Number(rawPage) < 1 || Number(rawPage) > 100) {
+          fields.page = 'Страница должна быть от 1 до 100'
+        } else {
+          page = Number(rawPage)
+        }
+      }
+
+      if (Object.keys(fields).length > 0) {
+        return fail(422, 'VALIDATION_ERROR', 'Проверьте параметры поиска', fields)
+      }
+
+      const tokens = text.toLowerCase().split(/\s+/)
+      const filtered = [...HH_TEST_VACANCIES, ...backend.hhExtraVacancies].filter((vacancy) => {
+        const haystack =
+          `${vacancy.name} ${vacancy.company} ${vacancy.snippetRequirement} ${vacancy.snippetResponsibility}`.toLowerCase()
+        if (!tokens.every((token) => haystack.includes(token))) return false
+        if (area !== '' && HH_TEST_AREA_IDS[vacancy.id] !== area) return false
+        if (salary !== null) {
+          const top = vacancy.salaryTo ?? vacancy.salaryFrom
+          if (top === null || top < salary) return false
+        }
+        if (onlyWithSalary && vacancy.salaryFrom === null && vacancy.salaryTo === null) return false
+        if (experience !== '' && HH_TEST_EXPERIENCE_CODES[vacancy.experience] !== experience) return false
+        return true
+      })
+      const perPage = 20
+      const pages = filtered.length === 0 ? 0 : Math.ceil(filtered.length / perPage)
+      const items = filtered.slice((page - 1) * perPage, page * perPage).map((vacancy) => ({
+        ...vacancy,
+        trackedApplicationId:
+          backend.items.find((application) => application.vacancyUrl === vacancy.url)?.id ?? null,
+      }))
+      return ok({ items, found: filtered.length, page, perPage, pages })
+    }
 
     if (route === 'applications') {
       const rawQ = (url.searchParams.get('q') ?? '').trim()

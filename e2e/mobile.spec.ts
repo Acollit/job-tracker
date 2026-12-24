@@ -69,6 +69,45 @@ test.describe('Мобильная вёрстка от 360px', () => {
     await expect(page.getByRole('heading', { name: 'Настройки', level: 1 })).toBeVisible()
     await expectNoHorizontalOverflow(page, 'настройки')
 
+    // Выдачу hh.ru подменяем фикстурой: у локального API нет ключей приложения.
+    await page.route(/\/api\/index\.php\?r=hh(?:%2F|\/)vacancies/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify({
+          items: [
+            {
+              id: '130001',
+              name: 'Frontend-разработчик (React)',
+              company: 'Вектор Технологии',
+              url: 'https://hh.ru/vacancy/130001',
+              area: 'Санкт-Петербург, Москва и ещё длинное название региона для проверки переноса',
+              salaryFrom: 150000,
+              salaryTo: 220000,
+              currency: 'RUB',
+              gross: true,
+              experience: 'От 1 до 3 лет',
+              employment: 'Полная занятость',
+              workFormat: 'Удалённо',
+              publishedAt: '2026-12-23T10:00:00+0300',
+              snippetRequirement:
+                'React, TypeScript, REST API, Redux Toolkit, React Query, тестирование через Vitest и Playwright',
+              snippetResponsibility: 'Разработка интерфейсов личного кабинета и интеграция с платёжными сервисами',
+              trackedApplicationId: null,
+            },
+          ],
+          found: 1,
+          page: 1,
+          perPage: 20,
+          pages: 1,
+        }),
+      }),
+    )
+    await page.goto('/vacancies?text=React')
+    await expect(page.getByRole('article').first()).toBeVisible()
+    await expect(page.getByRole('link', { name: 'hh.ru', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expectNoHorizontalOverflow(page, 'вакансии hh.ru')
+
     await page.goto('/nope')
     await expect(page.getByRole('heading', { name: 'Страница не найдена' })).toBeVisible()
     await expectNoHorizontalOverflow(page, '404')

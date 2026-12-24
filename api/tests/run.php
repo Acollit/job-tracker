@@ -960,6 +960,313 @@ test('автозаполнение по ссылке: ограничение ч�
     T::error($limited, 429, 'RATE_LIMITED', '31-й запрос за 10 минут упирается в лимит');
 });
 
+// ---------------------------------------------------------------------------
+// Поиск вакансий hh.ru
+// ---------------------------------------------------------------------------
+
+/**
+ * @param (callable(string, string, list<string>, string|null): array<string, mixed>)|null $transport
+ */
+function hhTestClient(HhVacancies $hh): TestClient
+{
+    static $counter = 0;
+    $counter++;
+    $path = sys_get_temp_dir() . '/otkliki-test-' . getmypid() . '-hh' . $counter . '-' . bin2hex(random_bytes(4)) . '.sqlite';
+    $GLOBALS['__dbs'][] = $path;
+    $client = new TestClient(new App($path, [
+        'secureCookies' => false,
+        'ip' => '10.3.0.' . $counter,
+        'hhVacancies' => $hh,
+    ]));
+    $registered = $client->register('hh' . $counter . '@example.com');
+    T::status($registered, 201, 'Регистрация для теста hh.ru');
+
+    return $client;
+}
+
+/**
+ * @return array<string, mixed>
+ */
+function hhTestFixture(): array
+{
+    $decoded = json_decode((string) file_get_contents(__DIR__ . '/fixtures/hh-vacancies.json'), true, 512, JSON_THROW_ON_ERROR);
+
+    return is_array($decoded) ? $decoded : [];
+}
+
+test('hh.ru: поиск только для авторизованных и при настроенной интеграции', static function (): void {
+    $calls = 0;
+    $transport = static function () use (&$calls): array {
+        $calls++;
+
+        return ['status' => 500, 'body' => ''];
+    };
+    $unconfigured = new HhVacancies([], $transport);
+
+    $guestPath = sys_get_temp_dir() . '/otkliki-test-' . getmypid() . '-hh-guest-' . bin2hex(random_bytes(4)) . '.sqlite';
+    $GLOBALS['__dbs'][] = $guestPath;
+    $guest = new TestClient(new App($guestPath, [
+        'secureCookies' => false,
+        'ip' => '10.4.0.1',
+        'hhVacancies' => $unconfigured,
+    ]));
+    T::error($guest->request('GET', 'hh/vacancies', ['text' => 'React']), 401, 'UNAUTHORIZED', 'Гость не может искать вакансии hh.ru');
+
+    $client = hhTestClient($unconfigured);
+    $response = $client->request('GET', 'hh/vacancies', ['text' => 'React']);
+    T::error($response, 503, 'HH_NOT_CONFIGURED', 'Без ключей поиск честно сообщает о настройке');
+    T::same($calls, 0, 'Без настройки внешний запрос не выполняется');
+});
+
+test('hh.ru: валидация параметров поиска до обращения к API', static function (): void {
+    $calls = 0;
+    $transport = static function () use (&$calls): array {
+        $calls++;
+
+        return ['status' => 200, 'body' => '{}'];
+    };
+    $client = hhTestClient(new HhVacancies([
+        'accessToken' => 'test-token',
+        'baseUrl' => 'https://api.hh.test',
+        'tokenCachePath' => sys_get_temp_dir() . '/otkliki-test-hh-unused-' . getmypid() . '.json',
+    ], $transport));
+
+    $cases = [
+        [[], ['text']],
+        [['text' => 'a'], ['text']],
+        [['text' => '   a   '], ['text']],
+        [['text' => str_repeat('я', 101)], ['text']],
+        [['text' => ['React']], ['text']],
+        [['text' => 'React', 'area' => 'Москва'], ['area']],
+        [['text' => 'React', 'area' => '1234567'], ['area']],
+        [['text' => 'React', 'salary' => '0'], ['salary']],
+        [['text' => 'React', 'salary' => '10000001'], ['salary']],
+        [['text' => 'React', 'salary' => '150000.5'], ['salary']],
+        [['text' => 'React', 'onlyWithSalary' => 'maybe'], ['onlyWithSalary']],
+        [['text' => 'React', 'experience' => 'senior'], ['experience']],
+        [['text' => 'React', 'page' => '0'], ['page']],
+        [['text' => 'React', 'page' => '101'], ['page']],
+        [['text' => 'React', 'page' => 'abc'], ['page']],
+        [
+            ['text' => 'x', 'area' => 'Москва', 'salary' => '-1', 'onlyWithSalary' => 'нет', 'experience' => 'all', 'page' => '101'],
+            ['area', 'experience', 'onlyWithSalary', 'page', 'salary', 'text'],
+        ],
+    ];
+    foreach ($cases as $index => [$query, $keys]) {
+        $response = $client->request('GET', 'hh/vacancies', $query);
+        T::error($response, 422, 'VALIDATION_ERROR', 'Некорректные параметры поиска hh.ru #' . ($index + 1), $keys);
+    }
+    T::same($calls, 0, 'При ошибках валидации hh.ru не вызывается');
+});
+
+test('hh.ru: токен приложения, кэш, параметры запроса и нормализация ответа', static function (): void {
+    $fixture = hhTestFixture();
+    $cachePath = sys_get_temp_dir() . '/otkliki-test-hh-token-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.json';
+    $calls = [];
+    $transport = static function (string $method, string $url, array $headers, ?string $body) use (&$calls, &$fixture): array {
+        $calls[] = ['method' => $method, 'url' => $url, 'headers' => $headers, 'body' => $body];
+        if (str_ends_with($url, '/token')) {
+            return [
+                'status' => 200,
+                'body' => json_encode(['access_token' => 'token-1', 'expires_in' => 3600], JSON_THROW_ON_ERROR),
+            ];
+        }
+
+        return ['status' => 200, 'body' => json_encode($fixture, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
+    };
+
+    try {
+        $hh = new HhVacancies([
+            'clientId' => 'client-1',
+            'clientSecret' => 'secret-1',
+            'baseUrl' => 'https://api.hh.test/',
+            'userAgent' => 'OtklikiTest/1.0 (dev@example.com)',
+            'tokenCachePath' => $cachePath,
+        ], $transport);
+        $client = hhTestClient($hh);
+        $tracked = $client->createApplication([
+            'company' => 'Северный Ветер',
+            'position' => 'Senior Frontend Engineer',
+            'source' => 'hh.ru',
+            'vacancyUrl' => 'https://hh.ru/vacancy/130002',
+        ]);
+
+        $query = [
+            'text' => '  React   разработчик ',
+            'area' => '1',
+            'salary' => '150000',
+            'onlyWithSalary' => 'true',
+            'experience' => 'between1And3',
+            'page' => '2',
+        ];
+        $response = $client->request('GET', 'hh/vacancies', $query);
+        T::status($response, 200, 'Поиск hh.ru');
+        T::same(count($calls), 2, 'Первый запрос: токен + поиск');
+
+        $tokenCall = $calls[0] ?? [];
+        T::same($tokenCall['method'] ?? null, 'POST', 'Токен запрашивается методом POST');
+        T::same($tokenCall['url'] ?? null, 'https://api.hh.test/token', 'Адрес получения токена');
+        T::true(in_array('Content-Type: application/x-www-form-urlencoded', $tokenCall['headers'] ?? [], true), 'Токен: Content-Type формы');
+        T::true(in_array('HH-User-Agent: OtklikiTest/1.0 (dev@example.com)', $tokenCall['headers'] ?? [], true), 'Токен: HH-User-Agent');
+        parse_str((string) ($tokenCall['body'] ?? ''), $tokenBody);
+        T::same($tokenBody, [
+            'grant_type' => 'client_credentials',
+            'client_id' => 'client-1',
+            'client_secret' => 'secret-1',
+        ], 'Тело запроса токена');
+        T::true(is_file($cachePath), 'Токен закэширован в файл');
+
+        $searchCall = $calls[1] ?? [];
+        T::same($searchCall['method'] ?? null, 'GET', 'Поиск вакансий методом GET');
+        $parts = parse_url((string) ($searchCall['url'] ?? ''));
+        T::same(
+            ($parts['scheme'] ?? '') . '://' . ($parts['host'] ?? '') . ($parts['path'] ?? ''),
+            'https://api.hh.test/vacancies',
+            'Адрес поиска вакансий'
+        );
+        parse_str((string) ($parts['query'] ?? ''), $searchQuery);
+        T::same($searchQuery, [
+            'text' => 'React разработчик',
+            'per_page' => '20',
+            'page' => '1',
+            'area' => '1',
+            'salary' => '150000',
+            'only_with_salary' => 'true',
+            'experience' => 'between1And3',
+        ], 'Параметры поиска нормализованы (страница UI 2 → страница API 1)');
+        T::true(in_array('Authorization: Bearer token-1', $searchCall['headers'] ?? [], true), 'Поиск: Bearer-токен');
+        T::true(in_array('HH-User-Agent: OtklikiTest/1.0 (dev@example.com)', $searchCall['headers'] ?? [], true), 'Поиск: HH-User-Agent');
+
+        $body = is_array($response->body) ? $response->body : [];
+        T::same($body['found'] ?? null, 23, 'Количество найденных вакансий');
+        T::same($body['page'] ?? null, 2, 'Номер страницы из запроса');
+        T::same($body['perPage'] ?? null, 20, 'Размер страницы');
+        T::same($body['pages'] ?? null, 2, 'Всего страниц');
+        $items = is_array($body['items'] ?? null) ? $body['items'] : [];
+        T::same(count($items), 3, 'Количество вакансий на странице');
+
+        $first = is_array($items[0] ?? null) ? $items[0] : [];
+        T::same($first['id'] ?? null, '130001', 'id вакансии');
+        T::same($first['name'] ?? null, 'Frontend-разработчик (React)', 'Название вакансии');
+        T::same($first['company'] ?? null, 'Вектор Технологии', 'Компания');
+        T::same($first['url'] ?? null, 'https://hh.ru/vacancy/130001', 'Ссылка на вакансию');
+        T::same($first['area'] ?? null, 'Москва', 'Регион');
+        T::same($first['salaryFrom'] ?? null, 150000, 'Зарплата от');
+        T::same($first['salaryTo'] ?? null, 220000, 'Зарплата до');
+        T::same($first['currency'] ?? null, 'RUB', 'Валюта RUR → RUB');
+        T::same($first['gross'] ?? null, true, 'Признак gross');
+        T::same($first['experience'] ?? null, 'От 1 до 3 лет', 'Опыт');
+        T::same($first['employment'] ?? null, 'Полная занятость', 'Занятость');
+        T::same($first['workFormat'] ?? null, 'Удалённо', 'Формат работы');
+        T::same($first['publishedAt'] ?? null, '2026-12-23T10:00:00+0300', 'Дата публикации');
+        T::same($first['snippetRequirement'] ?? null, 'React, TypeScript и опыт с REST API', 'Требования очищены от HTML');
+        T::same($first['snippetResponsibility'] ?? null, 'Разработка интерфейсов личного кабинета', 'Обязанности');
+        T::true(array_key_exists('trackedApplicationId', $first) && $first['trackedApplicationId'] === null, 'Несохранённая вакансия без id отклика');
+
+        $second = is_array($items[1] ?? null) ? $items[1] : [];
+        T::same($second['id'] ?? null, '130002', 'id второй вакансии');
+        T::same($second['workFormat'] ?? null, 'Гибрид', 'Формат работы второй вакансии');
+        T::same($second['trackedApplicationId'] ?? 'missing', $tracked['id'] ?? null, 'Сохранённая вакансия помечена id отклика');
+
+        $third = is_array($items[2] ?? null) ? $items[2] : [];
+        T::true(array_key_exists('salaryFrom', $third) && $third['salaryFrom'] === null, 'Без зарплаты: salaryFrom null');
+        T::true(array_key_exists('salaryTo', $third) && $third['salaryTo'] === null, 'Без зарплаты: salaryTo null');
+        T::true(array_key_exists('currency', $third) && $third['currency'] === null, 'Без зарплаты: валюта null');
+        T::true(array_key_exists('gross', $third) && $third['gross'] === null, 'Без зарплаты: gross null');
+        T::same($third['experience'] ?? null, 'Нет опыта', 'Опыт без стажа');
+        T::same($third['workFormat'] ?? null, 'Офис', 'Офисный формат');
+
+        $calls = [];
+        $secondResponse = $client->request('GET', 'hh/vacancies', $query);
+        T::status($secondResponse, 200, 'Повторный поиск hh.ru');
+        T::same(count($calls), 1, 'Повторный запрос использует кэш токена');
+        T::same($calls[0]['method'] ?? null, 'GET', 'Повторный запрос — только поиск');
+        T::true(in_array('Authorization: Bearer token-1', $calls[0]['headers'] ?? [], true), 'Кэшированный токен в заголовке');
+    } finally {
+        @unlink($cachePath);
+    }
+});
+
+test('hh.ru: ошибки API, токена и сети преобразуются в понятные коды', static function (): void {
+    $upstreamStatus = 500;
+    $malformed = false;
+    $throw = false;
+    $transport = static function (string $method, string $url) use (&$upstreamStatus, &$malformed, &$throw): array {
+        if ($throw) {
+            throw new RuntimeException('network is down');
+        }
+        if (str_ends_with($url, '/token')) {
+            return [
+                'status' => $upstreamStatus,
+                'body' => $upstreamStatus === 200 ? '{"access_token":"token-1","expires_in":3600}' : '{"error":"token_failed"}',
+            ];
+        }
+        if ($malformed) {
+            return ['status' => 200, 'body' => '<html>not json</html>'];
+        }
+
+        return ['status' => $upstreamStatus, 'body' => '{"errors":[{"type":"bad"}]}'];
+    };
+    $cachePath = sys_get_temp_dir() . '/otkliki-test-hh-errors-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.json';
+
+    try {
+        $client = hhTestClient(new HhVacancies([
+            'accessToken' => 'token-1',
+            'baseUrl' => 'https://api.hh.test',
+            'tokenCachePath' => $cachePath,
+        ], $transport));
+
+        foreach ([
+            [401, 502, 'HH_AUTH_FAILED', 'hh.ru отклонил токен (401)'],
+            [403, 502, 'HH_AUTH_FAILED', 'hh.ru отклонил доступ (403)'],
+            [429, 429, 'HH_RATE_LIMITED', 'hh.ru ограничил частоту запросов'],
+            [400, 422, 'HH_BAD_REQUEST', 'hh.ru не принял параметры поиска'],
+            [500, 502, 'HH_UNAVAILABLE', 'Внутренняя ошибка hh.ru'],
+        ] as [$upstream, $expectedStatus, $code, $message]) {
+            $upstreamStatus = $upstream;
+            T::error($client->request('GET', 'hh/vacancies', ['text' => 'React']), $expectedStatus, $code, $message);
+        }
+
+        $upstreamStatus = 200;
+        $malformed = true;
+        T::error($client->request('GET', 'hh/vacancies', ['text' => 'React']), 502, 'HH_UNAVAILABLE', 'Некорректный JSON от hh.ru');
+        $malformed = false;
+        $throw = true;
+        T::error($client->request('GET', 'hh/vacancies', ['text' => 'React']), 502, 'HH_UNAVAILABLE', 'Сетевая ошибка при поиске');
+
+        $throw = false;
+        $upstreamStatus = 401;
+        $badCredentials = hhTestClient(new HhVacancies([
+            'clientId' => 'bad-client',
+            'clientSecret' => 'bad-secret',
+            'baseUrl' => 'https://api.hh.test',
+            'tokenCachePath' => $cachePath,
+        ], $transport));
+        T::error($badCredentials->request('GET', 'hh/vacancies', ['text' => 'React']), 502, 'HH_AUTH_FAILED', 'Неверные client_id/client_secret');
+
+        $upstreamStatus = 429;
+        $rateLimitedToken = hhTestClient(new HhVacancies([
+            'clientId' => 'rate-client',
+            'clientSecret' => 'rate-secret',
+            'baseUrl' => 'https://api.hh.test',
+            'tokenCachePath' => $cachePath,
+        ], $transport));
+        T::error($rateLimitedToken->request('GET', 'hh/vacancies', ['text' => 'React']), 429, 'HH_RATE_LIMITED', 'Лимит при получении токена');
+
+        $upstreamStatus = 503;
+        $unavailableToken = hhTestClient(new HhVacancies([
+            'clientId' => 'down-client',
+            'clientSecret' => 'down-secret',
+            'baseUrl' => 'https://api.hh.test',
+            'tokenCachePath' => $cachePath,
+        ], $transport));
+        T::error($unavailableToken->request('GET', 'hh/vacancies', ['text' => 'React']), 502, 'HH_UNAVAILABLE', 'hh.ru недоступен при получении токена');
+        T::true(!is_file($cachePath), 'При ошибках токен не кэшируется');
+    } finally {
+        @unlink($cachePath);
+    }
+});
+
 test('неизвестные маршруты и методы', static function (): void {
     $client = client();
     $client->register();

@@ -9,10 +9,17 @@ final class App
     private ApplicationRepository $applications;
     private Dashboard $dashboard;
     private VacancyPreview $vacancyPreview;
+    private HhVacancies $hhVacancies;
     private string $ip;
 
     /**
-     * @param array{secureCookies?: bool, ip?: string, vacancyFetcher?: (callable(string): array<string, mixed>)|null} $options
+     * @param array{
+     *   secureCookies?: bool,
+     *   ip?: string,
+     *   vacancyFetcher?: (callable(string): array<string, mixed>)|null,
+     *   hhVacancies?: HhVacancies,
+     *   hhTransport?: (callable(string, string, list<string>, string|null): array<string, mixed>)|null
+     * } $options
      */
     public function __construct(string $dbPath, array $options = [])
     {
@@ -22,6 +29,7 @@ final class App
         $this->applications = new ApplicationRepository($this->pdo);
         $this->dashboard = new Dashboard($this->pdo, $this->applications);
         $this->vacancyPreview = new VacancyPreview($options['vacancyFetcher'] ?? null);
+        $this->hhVacancies = $options['hhVacancies'] ?? HhVacancies::fromEnvironment($options['hhTransport'] ?? null);
         $this->ip = (string) ($options['ip'] ?? ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'));
     }
 
@@ -174,6 +182,29 @@ final class App
             $this->auth->throttle('vacancy_preview', (string) $user['id'], 30, 600);
 
             return Response::json(200, ['preview' => $this->vacancyPreview->preview($url)]);
+        }
+
+        if ($route === 'hh/vacancies') {
+            $this->allow($method, ['GET']);
+            $user = $this->requireUser($cookies);
+            if (!$this->hhVacancies->isConfigured()) {
+                throw new ApiException(
+                    503,
+                    'HH_NOT_CONFIGURED',
+                    'Интеграция с hh.ru не настроена: задайте HH_ACCESS_TOKEN или HH_CLIENT_ID и HH_CLIENT_SECRET в окружении API.'
+                );
+            }
+            $this->auth->throttle('hh_vacancies', (string) $user['id'], 30, 600);
+            $result = $this->hhVacancies->search($query);
+            $tracked = $this->applications->trackedByVacancyUrls(
+                (int) $user['id'],
+                array_map(static fn (array $item): string => (string) ($item['url'] ?? ''), $result['items'])
+            );
+            foreach ($result['items'] as $index => $item) {
+                $result['items'][$index]['trackedApplicationId'] = $tracked[(string) $item['url']] ?? null;
+            }
+
+            return Response::json(200, $result);
         }
 
         if ($route === 'applications') {

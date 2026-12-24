@@ -1,0 +1,56 @@
+{
+  "found": 23,
+  "page": 1,
+  "pages": 2,
+  "per_page": 20,
+  "items": [
+    {
+      "id": "130001",
+      "name": "Frontend-разработчик (React)",
+      "area": { "id": "1", "name": "Москва" },
+      "salary": { "from": 150000, "to": 220000, "currency": "RUR", "gross": true },
+      "employer": { "id": "10", "name": "Вектор Технологии" },
+      "snippet": {
+        "requirement": "<highlighttext>React</highlighttext>, TypeScript и опыт с <highlighttext>REST API</highlighttext>",
+        "responsibility": "Разработка интерфейсов личного кабинета"
+      },
+      "experience": { "id": "between1And3", "name": "От 1 до 3 лет" },
+      "employment": { "id": "full", "name": "Полная занятость" },
+      "work_format": [{ "id": "REMOTE", "name": "Удалённо" }],
+      "alternate_url": "https://hh.ru/vacancy/130001",
+      "published_at": "2026-12-23T10:00:00+0300"
+    },
+    {
+      "id": "130002",
+      "name": "Senior Frontend Engineer",
+      "area": { "id": "2", "name": "Санкт-Петербург" },
+      "salary": { "from": 250000, "to": 320000, "currency": "RUR", "gross": true },
+      "employer": { "id": "11", "name": "Северный Ветер" },
+      "snippet": {
+        "requirement": "<highlighttext>React</highlighttext>, TypeScript, архитектура SPA",
+        "responsibility": "Развитие дизайн-системы"
+      },
+      "experience": { "id": "moreThan6", "name": "Более 6 лет" },
+      "employment": { "id": "full", "name": "Полная занятость" },
+      "work_format": [{ "id": "HYBRID", "name": "Гибрид" }],
+      "alternate_url": "https://hh.ru/vacancy/130002",
+      "published_at": "2026-12-22T09:00:00+0300"
+    },
+    {
+      "id": "130003",
+      "name": "Junior Frontend-разработчик",
+      "area": { "id": "1", "name": "Москва" },
+      "salary": null,
+      "employer": { "id": "12", "name": "Студия Пиксель" },
+      "snippet": {
+        "requirement": "HTML, CSS, базовый JavaScript",
+        "responsibility": "Вёрстка лендингов"
+      },
+      "experience": { "id": "noExperience", "name": "Нет опыта" },
+      "employment": { "id": "probation", "name": "Стажировка" },
+      "work_format": [{ "id": "OFFICE", "name": "Офис" }],
+      "alternate_url": "https://hh.ru/vacancy/130003",
+      "published_at": "2026-12-21T12:00:00+0300"
+    }
+  ]
+}

@@ -7,6 +7,8 @@ import type {
   ApplicationWithHistory,
   ApplicationsQuery,
   Dashboard,
+  HhVacanciesQuery,
+  HhVacanciesResult,
   PaginatedApplications,
   Status,
   User,
@@ -14,7 +16,7 @@ import type {
 } from '../types'
 import type { RootState } from '../app/store'
 
-type QueryValue = string | number | undefined | null
+type QueryValue = string | number | boolean | undefined | null
 
 /**
  * Единая точка входа в API: /api/index.php?r=<маршрут>.
@@ -53,7 +55,7 @@ interface ApplicationResponse {
 export const api = createApi({
   reducerPath: 'api',
   baseQuery,
-  tagTypes: ['Auth', 'Application', 'Dashboard'],
+  tagTypes: ['Auth', 'Application', 'Dashboard', 'HhVacancies'],
   endpoints: (builder) => ({
     getMe: builder.query<User, void>({
       query: () => apiUrl('auth/me'),
@@ -151,6 +153,7 @@ export const api = createApi({
       invalidatesTags: [
         { type: 'Application', id: 'LIST' },
         'Dashboard',
+        'HhVacancies',
       ],
     }),
 
@@ -161,6 +164,7 @@ export const api = createApi({
         { type: 'Application', id: arg.id },
         { type: 'Application', id: 'LIST' },
         'Dashboard',
+        'HhVacancies',
       ],
     }),
 
@@ -170,6 +174,7 @@ export const api = createApi({
         { type: 'Application', id },
         { type: 'Application', id: 'LIST' },
         'Dashboard',
+        'HhVacancies',
       ],
     }),
 
@@ -221,6 +226,19 @@ export const api = createApi({
       transformResponse: (response: { preview: VacancyPreview }) => response.preview,
     }),
 
+    searchHhVacancies: builder.query<HhVacanciesResult, HhVacanciesQuery>({
+      query: (params) =>
+        apiUrl('hh/vacancies', {
+          text: params.text,
+          area: params.area,
+          salary: params.salary,
+          onlyWithSalary: params.onlyWithSalary ? true : undefined,
+          experience: params.experience,
+          page: params.page,
+        }),
+      providesTags: ['HhVacancies'],
+    }),
+
     getDashboard: builder.query<Dashboard, void>({
       query: () => apiUrl('dashboard'),
       providesTags: ['Dashboard'],
@@ -231,6 +249,7 @@ export const api = createApi({
       invalidatesTags: [
         { type: 'Application', id: 'LIST' },
         'Dashboard',
+        'HhVacancies',
       ],
     }),
 
@@ -239,6 +258,7 @@ export const api = createApi({
       invalidatesTags: [
         { type: 'Application', id: 'LIST' },
         'Dashboard',
+        'HhVacancies',
       ],
     }),
   }),
@@ -257,6 +277,7 @@ export const {
   useDeleteApplicationMutation,
   useChangeStatusMutation,
   usePreviewVacancyMutation,
+  useSearchHhVacanciesQuery,
   useGetDashboardQuery,
   useImportApplicationsMutation,
   useResetDemoMutation,
